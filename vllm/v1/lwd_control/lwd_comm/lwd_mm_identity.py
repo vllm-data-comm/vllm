@@ -25,9 +25,11 @@ import copy
 import hashlib
 import json
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any
 
 from vllm import envs
+from vllm.lwd_logger import lwd_logger
 from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
     HEADER_MM_ABI,
     PROTOCOL_VERSION_MM,
@@ -104,6 +106,10 @@ def negotiate_lwd_protocol(
     return None
 
 
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=repr)
+
+
 def compute_processor_fingerprint(model_config: Any) -> bytes:
     """Return a 32-byte digest identifying the multimodal deployment ABI.
 
@@ -159,8 +165,58 @@ def compute_processor_fingerprint(model_config: Any) -> bytes:
             # absent so both sides hash the same values.
             value = getattr(model_config, field, None)
         payload[field] = value
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=repr)
-    return hashlib.sha256(canonical.encode("utf-8")).digest()
+    canonical = _canonical_json(payload)
+    fingerprint = hashlib.sha256(canonical.encode("utf-8")).digest()
+    _log_processor_fingerprint_debug(model_config, payload, fingerprint)
+    return fingerprint
+
+
+def _debug_component_identity(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    digest = hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
+
+
+def _log_processor_fingerprint_debug(
+    model_config: Any, payload: dict[str, Any], fingerprint: bytes
+) -> None:
+    """Log comparable identities without changing the production fingerprint."""
+    # 1. Keep scalar values readable and hash structured values with the same
+    # canonical encoding used for the final fingerprint.
+    components = {
+        field: _debug_component_identity(value) for field, value in payload.items()
+    }
+    identity = mm_abi_header_value(fingerprint)
+    lwd_logger.info(
+        "[mm-abi] fingerprint=%s components=%s",
+        identity,
+        _canonical_json(components),
+    )
+    lwd_logger.info(
+        "[mm-abi] fingerprint=%s software_versions=%s",
+        identity,
+        _canonical_json(payload["software_versions"]),
+    )
+
+    # 2. GLM-5.3-Flash keeps its real processor configuration in
+    # processor_config.json. Report local artifact identities separately so a
+    # missing or different file is visible even when it is absent from payload.
+    filenames = ("config.json", "processor_config.json", "preprocessor_config.json")
+    file_identities: dict[str, str | None] = dict.fromkeys(filenames)
+    model = getattr(model_config, "model", None)
+    if model and isinstance(model, (str, Path)):
+        model_dir = Path(model)
+        if model_dir.is_dir():
+            for filename in filenames:
+                path = model_dir / filename
+                if path.is_file():
+                    file_identities[filename] = _file_content_identity(path)
+    lwd_logger.info(
+        "[mm-abi] fingerprint=%s local_metadata=%s",
+        identity,
+        _canonical_json(file_identities),
+    )
 
 
 def _package_version(package: str) -> str | None:
