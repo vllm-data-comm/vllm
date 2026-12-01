@@ -613,9 +613,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
 
         num_tokens = sum(item.num_tokens for item in items)
         lwd_logger.info(
-            "[LWD][pre-recv] HINT seqno=%d num_tokens=%d ts=%.3f",
+            "[LWD][pre-recv] HINT connection=%s seqno=%d num_tokens=%d "
+            "reqs=%d ts=%.3f",
+            connection_id,
             notify.seqno,
             num_tokens,
+            len(items),
             time.monotonic(),
         )
         hint_fields: dict[str, Any] = {
