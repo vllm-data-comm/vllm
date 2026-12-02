@@ -181,6 +181,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         # delivering link's dp_idx, consumed within a scheduling step to
         # produce an UNEMBED batch
         self.unembed_notify_queue: deque[tuple[LwdConnectionId, LwdC2eNotify]] = deque()
+        self._lwd_last_dispatch_was_embed = False
         # Per-model-family admission metadata: whole-prompt M-RoPE
         # positions for multimodal families. Computed once at admission from
         # the real prompt (only the edge holds it) and announced with the
@@ -344,8 +345,12 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         )
 
     def _lwd_schedule_step(self) -> SchedulerOutput:
-        """Dispatch refills and EMBED batches before consuming cloud results."""
+        """Alternate EMBED/refill and UNEMBED when both sides have work."""
+        if self.unembed_notify_queue and self._lwd_last_dispatch_was_embed:
+            self._lwd_last_dispatch_was_embed = False
+            return self._lwd_schedule_unembed()
         if self._lwd_pending_refills:
+            self._lwd_last_dispatch_was_embed = True
             return self._lwd_dispatch_refill(self._lwd_pending_refills.popleft())
         LwdControlDiag.edge_step_activity(
             len(self.running),
@@ -353,7 +358,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         )
         out = self._lwd_schedule_embed()
         if out is not None:
+            self._lwd_last_dispatch_was_embed = True
             return out
+        self._lwd_last_dispatch_was_embed = False
         return self._lwd_schedule_unembed()
 
     def _lwd_servable_connection(self) -> tuple[int, LwdConnectionId] | None:
