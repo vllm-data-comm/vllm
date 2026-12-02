@@ -11,7 +11,6 @@ recovers from the embeddings of those positions instead (the cloud's
 `LwdEmbedLookup`); nothing about the tail is hashed or sent here.
 """
 
-import time
 from typing import TYPE_CHECKING
 
 import torch
@@ -123,13 +122,7 @@ class LwdEngramHasher:
         return cls(layout, token_map, multipliers, (image_token_id, image_pad_token_id))
 
     def prompt_hashes(
-        self,
-        prompt_token_ids: torch.Tensor,
-        start: int,
-        end: int,
-        *,
-        trace_key: str = "",
-        req_id: str = "",
+        self, prompt_token_ids: torch.Tensor, start: int, end: int
     ) -> torch.Tensor:
         """Bucket indices of prompt positions `[start, end)`.
 
@@ -138,8 +131,6 @@ class LwdEngramHasher:
                 `start` reads the positions before it.
             start: First position to hash.
             end: One past the last position to hash.
-            trace_key: Connection and seqno used by the debug trace.
-            req_id: Request used by the debug trace.
 
         Returns:
             CPU int32 `[end - start, num_layers, num_hash_cols]`, columns
@@ -153,36 +144,12 @@ class LwdEngramHasher:
                 f"[LWD] Engram hash range [{start}, {end}) outside the prompt of "
                 f"{prompt_token_ids.numel()} tokens"
             )
-        trace_start = time.monotonic()
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_begin req=%s start=%d end=%d "
-            "tokens=%d prompt_tokens=%d",
-            trace_key,
-            req_id,
-            start,
-            end,
-            end - start,
-            prompt_token_ids.numel(),
-        )
         window_start = max(start - self.lookback_depth, 0)
         compressed, dead = self._compress(prompt_token_ids[window_start:end])
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_compress_end req=%s dur_ms=%.2f",
-            trace_key,
-            req_id,
-            (time.monotonic() - trace_start) * 1000,
-        )
         positions = torch.arange(start, end, dtype=torch.int64)
         blocked = torch.zeros(end - start, dtype=torch.bool)
         rolling = torch.zeros(end - start, self.num_layers, dtype=torch.int64)
         hashes = []
-        loop_start = time.monotonic()
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_loop_begin req=%s shifts=%d",
-            trace_key,
-            req_id,
-            self.max_ngram_size,
-        )
         for shift in range(self.max_ngram_size):
             lookback = positions - shift
             index = (lookback - window_start).clamp_min(0)
@@ -195,42 +162,7 @@ class LwdEngramHasher:
             hashes.append(
                 rolling[..., None] % self._primes[:, shift - 1] + self._offsets[:, cols]
             )
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_loop_end req=%s dur_ms=%.2f",
-            trace_key,
-            req_id,
-            (time.monotonic() - loop_start) * 1000,
-        )
-        cat_start = time.monotonic()
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_cat_begin req=%s parts=%d",
-            trace_key,
-            req_id,
-            len(hashes),
-        )
-        joined = torch.cat(hashes, dim=-1)
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_cat_end req=%s dur_ms=%.2f shape=%s",
-            trace_key,
-            req_id,
-            (time.monotonic() - cat_start) * 1000,
-            tuple(joined.shape),
-        )
-        cast_start = time.monotonic()
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_cast_begin req=%s",
-            trace_key,
-            req_id,
-        )
-        result = joined.to(torch.int32)
-        lwd_logger.info(
-            "[LWD][up-trace] %s phase=hash_end req=%s cast_ms=%.2f total_ms=%.2f",
-            trace_key,
-            req_id,
-            (time.monotonic() - cast_start) * 1000,
-            (time.monotonic() - trace_start) * 1000,
-        )
-        return result
+        return torch.cat(hashes, dim=-1).to(torch.int32)
 
     def _compress(self, token_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Compressed ids (int64) and image flags (bool) of `token_ids`."""
