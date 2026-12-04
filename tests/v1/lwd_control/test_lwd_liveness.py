@@ -38,6 +38,7 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_heartbeat import (
 from vllm.v1.lwd_control.lwd_comm import lwd_restart_hooks as hooks_module
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdCloudHeartbeat,
+    LwdExtra,
     LwdPrefixReadyNotify,
     lwd_decode_cloud_to_edge,
     lwd_encode_message,
@@ -129,7 +130,10 @@ def _edge_engine(
 
 
 def test_heartbeat_codec_round_trip() -> None:
-    decoded = lwd_decode_cloud_to_edge(lwd_encode_message(LwdCloudHeartbeat("boot-1")))
+    decoded, extra = lwd_decode_cloud_to_edge(
+        lwd_encode_message(LwdCloudHeartbeat("boot-1")),
+    )
+    assert extra == LwdExtra()
     assert isinstance(decoded, LwdCloudHeartbeat)
     assert decoded.boot_id == "boot-1"
 
@@ -264,7 +268,7 @@ def test_dispatch_of_a_business_frame_refreshes_activity(
     monkeypatch.setattr(engine, "_lwd_connection_of", lambda peer: CONNECTION)
     peer = SimpleNamespace(instance_id=0, dp_rank=0)
     msg = LwdPrefixReadyNotify(request_id="r", hit_tokens=3, nonce=1)
-    assert engine._lwd_dispatch_message(peer, msg) is True
+    assert engine._lwd_dispatch_message(peer, msg, LwdExtra()) is True
     assert CONNECTION in engine._lwd_heartbeat._business_last
     assert (
         engine._lwd_heartbeat._business_last[CONNECTION]
@@ -615,7 +619,8 @@ def test_cloud_send_until_queued_drops_for_an_unreachable_peer(
     engine: Any = object.__new__(LwdCloudEngineCore)
     engine.shutdown_state = EngineShutdownState.RUNNING
 
-    def send(peer, message):  # noqa: ANN001
+    def send(peer, message, *, extra=None):  # noqa: ANN001
+        assert extra is None
         raise LwdPeerNotRegisteredError(f"{peer} has not completed the handshake")
 
     monkeypatch.setattr(engine, "_lwd_send", send)
@@ -637,7 +642,8 @@ def test_edge_send_to_cloud_drops_for_an_unreachable_peer(
     engine: Any = object.__new__(LwdEdgeEngineCore)
     engine._lwd_clouds = {CONNECTION: "peer-gone"}
 
-    def send(peer, message):  # noqa: ANN001
+    def send(peer, message, *, extra=None):  # noqa: ANN001
+        assert extra is None
         raise LwdPeerNotRegisteredError(f"{peer} has not completed the handshake")
 
     monkeypatch.setattr(engine, "_lwd_send", send)

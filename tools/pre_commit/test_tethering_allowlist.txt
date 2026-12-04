@@ -72,7 +72,6 @@ tests/v1/lwd_control/test_lwd_edge_picker.py  # pre-existing LWD suite not wired
 tests/v1/lwd_control/test_lwd_edge_prefix_control.py  # pre-existing LWD suite not wired into CI
 tests/v1/lwd_control/test_lwd_eos_trace.py  # pre-existing LWD suite not wired into CI
 tests/v1/lwd_control/test_lwd_logger.py  # pre-existing LWD suite not wired into CI
-tests/v1/lwd_control/test_lwd_messages.py  # pre-existing LWD suite not wired into CI
 tests/v1/lwd_control/test_lwd_prefix_cache.py  # pre-existing LWD suite not wired into CI
 tests/v1/lwd_control/test_lwd_public_surface.py  # pre-existing LWD suite not wired into CI
 tests/v1/lwd_control/test_meta_embeds_transport.py  # pre-existing LWD suite not wired into CI

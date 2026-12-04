@@ -38,6 +38,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane_factory import (
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdPeer, LwdRunnerKind
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
+    LwdExtra,
     LwdMessage,
     lwd_encode_message,
 )
@@ -302,10 +303,16 @@ class LwdBaseEngineCore(EngineCoreProc):
         )
         return plane
 
-    def _lwd_send(self, peer: LwdPeer, message: LwdMessage) -> bool:
+    def _lwd_send(
+        self,
+        peer: LwdPeer,
+        message: LwdMessage,
+        *,
+        extra: LwdExtra | None = None,
+    ) -> bool:
         """Queue `message` for `peer`; False when the outbound queue is full."""
-        assert self._lwd_sender is not None, "control plane not started"
-        return self._lwd_sender.send(peer, lwd_encode_message(message))
+        assert self._lwd_sender is not None
+        return self._lwd_sender.send(peer, lwd_encode_message(message, extra=extra))
 
     def _lwd_fail(self, reason: str) -> None:
         """Any thread: fail the engine on the engine thread, where
@@ -571,20 +578,22 @@ class LwdBaseEngineCore(EngineCoreProc):
         them; malformed payloads and unknown types are dropped here with a
         warning."""
         try:
-            msg = self._lwd_decode(payload)
+            msg, extra = self._lwd_decode(payload)
         except (msgspec.DecodeError, msgspec.ValidationError) as e:
             lwd_logger.warning("[comm] drop malformed payload from %s: %s", peer, e)
             return
-        if not self._lwd_dispatch_message(peer, msg):
+        if not self._lwd_dispatch_message(peer, msg, extra):
             lwd_logger.warning(
                 "[comm] drop unexpected frame %r from %s", type(msg), peer
             )
 
-    def _lwd_decode(self, payload: bytes) -> LwdMessage:
-        """Decode a payload sent by the peer role."""
+    def _lwd_decode(self, payload: bytes) -> tuple[LwdMessage, LwdExtra]:
+        """Decode a payload and its extra for the peer role."""
         raise NotImplementedError
 
-    def _lwd_dispatch_message(self, peer: LwdPeer, msg: LwdMessage) -> bool:
+    def _lwd_dispatch_message(
+        self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
+    ) -> bool:
         """IO thread; must not block. True = handled, False = unknown."""
         raise NotImplementedError
 

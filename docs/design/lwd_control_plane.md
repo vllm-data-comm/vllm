@@ -46,7 +46,7 @@ flowchart LR
 | Factory | `lwd_control_plane_factory.py` | Maps `VllmConfig.lwd_config` to the control plane of one DP rank |
 | Engine integration | `control_scheduler/lwd_base_engine.py`, `control_edge_scheduler/lwd_edge_engine.py`, `control_cloud_scheduler/lwd_cloud_engine.py` | Starting the plane, handing its events to the engine thread, sending scheduler messages |
 
-The link passes business payloads through as bytes. The only coupling between the two layers is `LWD_MESSAGE_VERSION`, which the handshake checks so that both sides speak the same message set. Only the factory reads `LwdConfig`; the layers below take endpoints and ids as arguments.
+The link passes business payloads through as bytes. Only the factory reads `LwdConfig`; the layers below take endpoints and ids as arguments.
 
 ## Frames
 
@@ -61,7 +61,7 @@ The link passes business payloads through as bytes. The only coupling between th
 
 | Direction | Message | Content |
 | --- | --- | --- |
-| edge → cloud | `LwdLinkHello` | link and message versions, instance id, DP rank, DP size, session id |
+| edge → cloud | `LwdLinkHello` | link version, instance id, DP rank, DP size, session id |
 | cloud → edge | `LwdLinkAccept` | link version, cloud instance id, DP rank, DP size, echoed session id |
 | cloud → edge | `LwdLinkReject` | reason |
 | edge → cloud | `LwdRequestNotify` | request id, prompt length, sampling fields, prompt block hashes |
@@ -70,7 +70,7 @@ The link passes business payloads through as bytes. The only coupling between th
 | cloud → edge | `LwdCloudParamsNotify` | scheduling limits the edge must match |
 | cloud → edge | `LwdC2eNotify` | per-step hidden size, token ranks, accepted counts, finish reasons, data-plane seqno |
 
-The business messages are ported from the old branch. Their fields are owned jointly with the scheduler; changes other than appending a field with a default bump `LWD_MESSAGE_VERSION`. Link messages use map encoding, so a peer on another link version still decodes the hello and receives an explicit reject.
+The business messages are ported from the old branch. Their fields are owned jointly with the scheduler. They carry an `extra` map whose fields the receiver reads by name. See the [LWD message protocol design](lwd_message_protocol.md). Link messages use map encoding, so a peer on another link version still decodes the hello and receives an explicit reject.
 
 ## Handshake
 
@@ -79,9 +79,9 @@ sequenceDiagram
     participant E as Edge IO thread (dp i)
     participant C as Cloud IO thread (dp i)
     loop every hello retry interval until answered
-        E->>C: LwdLinkHello(versions, instance_id, dp_rank, dp_size, session_id)
+        E->>C: LwdLinkHello(link_version, instance_id, dp_rank, dp_size, session_id)
     end
-    alt versions, DP rank, DP size and identity match, slot free
+    alt link version, DP rank, DP size and identity match, slot free
         C-->>E: LwdLinkAccept(cloud instance_id, echoed session_id)
         Note over E,C: both sides report on_peer_up; payloads flow
     else mismatch, or the slot is taken

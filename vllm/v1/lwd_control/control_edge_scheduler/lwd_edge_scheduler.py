@@ -62,6 +62,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdC2eNotify,
     LwdCloudParamsNotify,
     LwdEdgeToCloudMessage,
+    LwdExtra,
     LwdRangeItem,
     LwdRangeNotify,
     LwdRefillNotify,
@@ -1084,8 +1085,8 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                     request_id=request_id,
                     offset=offset,
                     num_tokens=num_tokens,
-                    has_mrope=req_has_mrope,
                     prefix_nonce=getattr(request, "lwd_prefix_nonce", 0),
+                    extra=LwdExtra(has_mrope=req_has_mrope),
                 )
             )
             req_ids.append(request_id)

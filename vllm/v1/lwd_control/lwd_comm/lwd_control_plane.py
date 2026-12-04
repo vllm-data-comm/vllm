@@ -50,7 +50,6 @@ from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
     lwd_encode_link_message,
     lwd_encode_peer,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_MESSAGE_VERSION
 from vllm.v1.lwd_control.lwd_comm.lwd_transport import (
     LwdCloudTransport,
     LwdControlTransport,
@@ -641,7 +640,6 @@ class LwdEdgeControlPlane(LwdControlPlane):
             connection_id: LwdEdgeHandshake(
                 LwdLinkHello(
                     link_version=LWD_LINK_PROTOCOL_VERSION,
-                    message_version=LWD_MESSAGE_VERSION,
                     instance_id=connection_id.edge_id,
                     dp_rank=connection_id.dp_idx,
                     dp_size=cloud_dp_size,
@@ -730,7 +728,6 @@ class LwdEdgeControlPlane(LwdControlPlane):
         self._handshakes[pending.connection_id] = LwdEdgeHandshake(
             LwdLinkHello(
                 link_version=LWD_LINK_PROTOCOL_VERSION,
-                message_version=LWD_MESSAGE_VERSION,
                 instance_id=pending.connection_id.edge_id,
                 dp_rank=pending.connection_id.dp_idx,
                 dp_size=pending.cloud_dp_size,

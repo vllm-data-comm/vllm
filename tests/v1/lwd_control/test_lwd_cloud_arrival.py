@@ -33,6 +33,7 @@ from vllm.v1.lwd_control.control_scheduler.lwd_base_scheduler import (
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdAbortNotify,
+    LwdExtra,
     LwdRangeItem,
     LwdRangeNotify,
     LwdRequestNotify,
@@ -456,9 +457,9 @@ def test_request_build_records_full_prompt_mrope() -> None:
             dtype=torch.float32,
         )
     )
-    notify = LwdRequestNotify("p", 3, mrope_positions=b"positions")
+    notify = LwdRequestNotify("p", 3)
 
-    request = engine._lwd_build_request(notify)
+    request = engine._lwd_build_request(notify, LwdExtra(mrope_positions=b"positions"))
     assert request.num_prompt_tokens == 3
     assert request.prompt_embeds.is_meta
     assert request.lwd_mrope_positions == b"positions"
@@ -637,7 +638,7 @@ def test_drained_retirement_allows_same_id_reuse(retire_kind: str) -> None:
     assert engine._lwd_ledger.retired_req_ids == set()
     assert engine._lwd_ledger.retired_prompt_lens == {}
     _allow_request_add(engine)
-    engine._lwd_handle_request_notify(LwdRequestNotify("p", 4))
+    engine._lwd_handle_request_notify(LwdRequestNotify("p", 4), LwdExtra())
     request_type, (request, _wave) = engine.input_queue.get_nowait()
     assert request_type.name == "ADD" and request.request_id == "p"
 
