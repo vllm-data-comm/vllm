@@ -11,6 +11,7 @@ from .logging import log_lwd_config
 from .topology import (
     LwdConnectionId,
     LwdGateway,
+    LwdObservabilityConfig,
     LwdTopology,
     LwdTopologyIncrement,
     LwdTopologyUpdateRejected,
@@ -23,6 +24,7 @@ __all__ = [
     "LwdConnectionId",
     "LwdCoordinationConfig",
     "LwdGateway",
+    "LwdObservabilityConfig",
     "LwdTopology",
     "LwdTopologyIncrement",
     "LwdTopologyUpdateRejected",

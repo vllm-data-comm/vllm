@@ -41,6 +41,7 @@ from typing import Any, Protocol
 from vllm.logger import init_logger
 from vllm.v1.lwd_comm.data_comm import ucx_shm as _shm
 from vllm.v1.lwd_comm.data_comm.ucx_channel import LwdUcxChannel, LwdUcxConfig
+from vllm.v1.lwd_observability import lwd_observability
 
 logger = init_logger(__name__)
 
@@ -555,6 +556,7 @@ class LwdUcxDaemonPort:
 
     def fail(self, reason: BaseException | str) -> None:
         logger.error("[ucx-port] fail: %s", reason)
+        lwd_observability.request_snapshot(f"UCX_DAEMON_FAILURE {reason}")
         if not self._stopped:
             self._cmd(_shm.CMD_FAIL)
 
@@ -628,10 +630,20 @@ class LwdUcxDaemonPort:
             if ready:
                 try:
                     if not os.read(self._wake_engine_r, 64):
+                        if self._stopped:
+                            return
                         self._stopped = True  # daemon-side session teardown (EOF)
+                        lwd_observability.request_snapshot(
+                            "UCX_DAEMON_FAILURE session EOF"
+                        )
                         return
-                except OSError:
+                except OSError as exc:
+                    if self._stopped:
+                        return
                     self._stopped = True
+                    lwd_observability.request_snapshot(
+                        f"UCX_DAEMON_FAILURE dispatch error: {exc!r}"
+                    )
                     return
             while True:
                 cpl = self._require_seg().cpl_get()

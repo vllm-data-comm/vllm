@@ -41,6 +41,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdMessage,
     lwd_encode_message,
 )
+from vllm.v1.lwd_observability import lwd_observability
 from vllm.v1.serial_utils import MsgpackDecoder
 
 # Topology-file poll cadence (host-comm elastic scale-out): the shared
@@ -82,6 +83,10 @@ class _LwdEngineListener:
         self._engine = engine
 
     def on_peer_up(self, peer: LwdPeer) -> None:
+        if lwd_observability.enabled:
+            lwd_observability.heartbeat(
+                "control_io", progress=True, state=f"peer_up={peer}"
+            )
         # The sender belongs to the engine thread, so registration is handled
         # there; input_queue FIFO puts it before any request from `peer`.
         self._engine.input_queue.put_nowait(
@@ -89,6 +94,10 @@ class _LwdEngineListener:
         )
 
     def on_message(self, peer: LwdPeer, payload: bytes) -> None:
+        if lwd_observability.enabled:
+            lwd_observability.heartbeat(
+                "control_io", progress=True, state=f"message_from={peer}"
+            )
         try:
             self._engine._lwd_on_payload(peer, payload)
         except Exception as e:
@@ -113,6 +122,7 @@ class LwdBaseEngineCore(EngineCoreProc):
     """
 
     lwd_scheduler_cls: type
+    lwd_role: str
 
     def __init__(self, *args: Any, lwd_dp_size: int, **kwargs: Any) -> None:
         self._lwd_dp_size = lwd_dp_size
@@ -129,6 +139,23 @@ class LwdBaseEngineCore(EngineCoreProc):
         if not scheduler_config.enable_chunked_prefill and chunked_prefill_wanted:
             scheduler_config.enable_chunked_prefill = True
         self.lwd_config = vllm_config.lwd_config
+        self._lwd_observability_owner = not lwd_observability.enabled
+        if self._lwd_observability_owner:
+            dp_rank = vllm_config.parallel_config.data_parallel_index
+            connections = tuple(
+                connection
+                for connection in self.lwd_config.connections
+                if connection.connection_id.dp_idx == dp_rank
+            )
+            lwd_observability.configure(
+                self.lwd_config.topology.observability,
+                role=self.lwd_role,
+                instance_id=self.lwd_config.instance_id,
+                connections=connections,
+                startup_timeout_s=(
+                    self.lwd_config.topology.control_plane.handshake_timeout_s
+                ),
+            )
         try:
             self._lwd_assemble()
         except BaseException:
@@ -609,6 +636,8 @@ class LwdBaseEngineCore(EngineCoreProc):
         elif request_type == EngineCoreRequestType.EXECUTOR_FAILED and isinstance(
             request, _LwdControlPlaneFailed
         ):
+            if self._lwd_observability_owner:
+                lwd_observability.snapshot("CONTROL_PLANE_FAILURE")
             raise RuntimeError(f"[LWD] control plane failed: {request.reason}")
         else:
             super()._handle_client_request(request_type, request)
@@ -618,4 +647,8 @@ class LwdBaseEngineCore(EngineCoreProc):
         self._lwd_topology_watch_stop.set()
         if self._lwd_control_plane is not None:
             self._lwd_control_plane.shutdown()
-        super().shutdown()
+        try:
+            super().shutdown()
+        finally:
+            if getattr(self, "_lwd_observability_owner", False):
+                lwd_observability.shutdown()

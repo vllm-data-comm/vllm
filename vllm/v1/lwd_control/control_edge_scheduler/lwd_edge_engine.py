@@ -73,6 +73,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdEdgeToCloudMessage,
     LwdMessage,
     LwdPrefixReadyNotify,
+    LwdRangeNotify,
     LwdRefillNotify,
     LwdRequestNotify,
     lwd_decode_cloud_to_edge,
@@ -80,6 +81,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     lwd_encode_structured_outputs,
 )
 from vllm.v1.lwd_control.lwd_exceptions import LwdTransferFailedError
+from vllm.v1.lwd_observability import lwd_observability
 from vllm.v1.request import Request
 
 # Device comm reserves the last of three slots for UNEMBED when DOWN is
@@ -120,6 +122,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     check and native stepping."""
 
     lwd_scheduler_cls = LwdEdgeScheduler
+    lwd_role = "edge"
     scheduler: LwdEdgeScheduler
 
     def _lwd_assemble(self) -> None:
@@ -499,6 +502,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # behind traffic (or a long cloud step) must not make a cloud
             # that is still answering requests look dead.
             self._lwd_heartbeat.note_activity(connection_id)
+            lwd_observability.count(connection_id, "DOWN", "C2E_RECEIVED")
             # One per decode step per engine on the control-plane IO thread,
             # which shares the GIL with the only scheduling thread: debug,
             # not info.
@@ -583,6 +587,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         try:
             for attempt in range(_LWD_SEND_RETRY_STEPS):
                 if self._lwd_send(cloud, message):
+                    if isinstance(message, LwdRangeNotify):
+                        lwd_observability.count(dp_idx, "UP", "RANGE_SENT")
                     return
                 time.sleep(_LWD_SEND_RETRY_INTERVAL_S * (attempt + 1))
         except LwdPeerNotRegisteredError:

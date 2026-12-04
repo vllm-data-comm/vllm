@@ -19,6 +19,8 @@ from typing import Any
 
 import torch
 
+from vllm.v1.lwd_observability import lwd_observability
+
 from .lwd_types import (
     LwdTransferRequest,
     LwdTransferResult,
@@ -56,6 +58,50 @@ class LwdTransferFuture:
         self._lock = threading.Lock()
         self._done_cond = threading.Condition(self._lock)
         self._finalized = False
+        self._posted_observed = False
+        self._completion_observed = False
+
+    def _mark_posted(self) -> None:
+        """Count the actual HCCL/UCX submission exactly once."""
+        if not lwd_observability.enabled:
+            return
+        with self._lock:
+            if self._posted_observed:
+                return
+            self._posted_observed = True
+        request = self._request
+        event = "SEND_POSTED" if request.op == "send" else "RECV_POSTED"
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
+
+    def _observe_completion(self) -> None:
+        """Count successful completion exactly once."""
+        if not lwd_observability.enabled:
+            return
+        with self._lock:
+            if self._completion_observed:
+                return
+            self._completion_observed = True
+        request = self._request
+        event = "SEND_DONE" if request.op == "send" else "RECV_DONE"
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
+
+    def _observe_failure(self) -> None:
+        """Count a failed terminal exactly once, excluding explicit aborts."""
+        if not lwd_observability.enabled:
+            return
+        with self._lock:
+            if self._completion_observed:
+                return
+            self._completion_observed = True
+        request = self._request
+        event = "SEND_FAILED" if request.op == "send" else "RECV_FAILED"
+        lwd_observability.count(
+            request.connection, request.channel.name, event, request.seqno
+        )
 
     # ------------------------------------------------------------------ #
     # Deferred (out-of-order sequenced) support                           #
@@ -104,10 +150,14 @@ class LwdTransferFuture:
             return False
         try:
             if event.query():
+                completed = False
                 with self._lock:
                     if self._status is LwdTransferStatus.PENDING:
                         self._status = LwdTransferStatus.OK
                         self._done_cond.notify_all()
+                        completed = True
+                if completed:
+                    self._observe_completion()
                 return True
         except Exception as exc:  # device error surfaces as ERROR
             with self._lock:
@@ -115,12 +165,14 @@ class LwdTransferFuture:
                     self._status = LwdTransferStatus.ERROR
                     self._error = exc
                     self._done_cond.notify_all()
+            self._observe_failure()
             return True
         return False
 
     def wait(self, timeout: float | None = None) -> LwdTransferResult:
         """Block until completion (readiness-gate path)."""
         deadline = None if timeout is None else time.monotonic() + timeout
+        completed = False
         with self._done_cond:
             while self._status is LwdTransferStatus.PENDING:
                 if self._done_event is None:
@@ -138,6 +190,7 @@ class LwdTransferFuture:
                     continue
                 if self._done_event.query():
                     self._status = LwdTransferStatus.OK
+                    completed = True
                     break
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if remaining is not None and remaining <= 0:
@@ -152,6 +205,8 @@ class LwdTransferFuture:
                     f"lwd-comm op failed on {self._request.channel.value} "
                     f"seqno={self._request.seqno}"
                 ) from self._error
+        if completed:
+            self._observe_completion()
         return LwdTransferResult(
             status=self._status,
             tensor=self._tensor,
@@ -197,6 +252,7 @@ class LwdTransferFuture:
                     self._status = LwdTransferStatus.ERROR
                     self._error = exc
                     self._done_cond.notify_all()
+            self._observe_failure()
             return not fail_closed
 
     def release_device_tensor(self) -> None:
@@ -239,7 +295,9 @@ class LwdTransferFuture:
     # Lifecycle                                                           #
     # ------------------------------------------------------------------ #
 
-    def _finalize(self, error: BaseException | None = None) -> None:
+    def _finalize(
+        self, error: BaseException | None = None, *, aborted: bool = False
+    ) -> None:
         """Exactly-once terminal bookkeeping: release the send keepalive.
         With ``error`` the future completes in ERROR state immediately
         (abort/skip path) so waiters fail promptly instead of timing out."""
@@ -253,10 +311,13 @@ class LwdTransferFuture:
                 self._status = LwdTransferStatus.ERROR
                 self._error = error
                 self._done_cond.notify_all()
-                return
-            if self._status is LwdTransferStatus.PENDING:
+            elif self._status is LwdTransferStatus.PENDING:
                 self._status = (
                     LwdTransferStatus.OK
                     if (self._done_event is not None and self._done_event.query())
                     else self._status
                 )
+        if error is not None and not aborted:
+            self._observe_failure()
+        elif self._status is LwdTransferStatus.OK:
+            self._observe_completion()

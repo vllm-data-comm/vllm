@@ -278,6 +278,20 @@ class LwdControlPlaneConfig:
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class LwdObservabilityConfig:
+    """Opt-in, alert-only edge-cloud transfer diagnostics."""
+
+    enabled: StrictBool = False
+    state_interval_s: LwdPositiveSeconds = 10.0
+    hang_timeout_s: LwdPositiveSeconds = 600.0
+    peer_state_port_stride: LwdCount = 1000
+    peer_state_timeout_s: LwdPositiveSeconds = 2.0
+    py_spy_enabled: StrictBool = False
+    py_spy_timeout_s: LwdPositiveSeconds = 10.0
+    snapshot_directory: LwdString = "/var/log/vllm/lwd-incidents"
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdCoordination:
     """Prefix-cache coordination block, embedded per instance for lwd_cluster."""
 
@@ -308,6 +322,8 @@ class LwdCoordination:
 class LwdDP:
     dp_idx: LwdId
     addr: Annotated[StrictStr, AfterValidator(_address)]
+    worker_count: LwdCount = 1
+    """Engine/worker processes used for peer-state collection; TP rank count."""
     ranks: tuple[LwdId, ...] = ()
     """Global ranks of this DP. Required when ``data_plane_comm`` is
     ``device``; omitted in host comm, where no global comm domain exists."""
@@ -318,6 +334,8 @@ class LwdDP:
     """Advertised HTTP coordination endpoint; derived from addr/coord_port
     when omitted. Explicit URLs support DNS, NAT and gateways whose external
     port differs from coord_port; multiple DPs may share a gateway URL."""
+    peer_state_port: LwdPort | None = None
+    """Base watchdog state port; required on edges for peer collection."""
 
     @model_validator(mode="after")
     def normalize_coord_url(self) -> "LwdDP":
@@ -470,6 +488,9 @@ class LwdTopology:
     instance_links: Annotated[tuple[LwdLink, ...], Field(min_length=1)] | None = None
     qos: LwdQoS | None = None
     control_plane: LwdControlPlaneConfig = Field(default_factory=LwdControlPlaneConfig)
+    observability: LwdObservabilityConfig = Field(
+        default_factory=LwdObservabilityConfig
+    )
     digest: str = Field(default="", init=False)
     """First 16 hex characters of the canonical topology SHA-256 digest."""
     frontend_digest: str = Field(default="", init=False)

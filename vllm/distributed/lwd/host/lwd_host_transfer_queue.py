@@ -194,6 +194,7 @@ class LwdHostTransferQueue(LwdBaseTransferQueue):
 
         future = into or LwdTransferFuture(req, [], None)
         io.submit_recv(req.seqno, req, buffer, aux_buffer, future, post_h2d=post_h2d)
+        future._mark_posted()
         return future
 
 

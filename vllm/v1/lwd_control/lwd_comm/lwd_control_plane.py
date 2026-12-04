@@ -57,6 +57,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_transport import (
     LwdEdgeTransport,
     LwdPeerUnreachableError,
 )
+from vllm.v1.lwd_observability import lwd_observability
 
 # Upper bound of IO thread latency for hello retries and shutdown.
 _LWD_IO_POLL_TICK_MS = 100
@@ -429,6 +430,8 @@ class LwdControlPlane(ABC):
             self._drain_outbound(transport, outbound)
             self._drain_pending(transport, poller)
             self._on_tick(transport, time.monotonic())
+            if lwd_observability.enabled:
+                lwd_observability.heartbeat("control_io", state="poll")
 
     def _drain_inbound(self, transport: LwdControlTransport) -> None:
         for frame in transport.recv_all():

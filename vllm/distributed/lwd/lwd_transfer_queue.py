@@ -16,6 +16,7 @@ import torch
 
 from vllm.logger import logger
 from vllm.v1.lwd_comm.data_comm.ucx_channel import LwdHostDoneEvent
+from vllm.v1.lwd_observability import lwd_observability
 
 from .lwd_transfer_future import LwdTransferFuture
 from .lwd_types import (
@@ -82,18 +83,26 @@ class LwdBaseTransferQueue:
             event.set()
         return LwdTransferFuture(request, [], event, tensor=tensor)
 
-    def skip_seqno(self, seqno: int) -> None:
+    def skip_seqno(self, seqno: int, *, count_abort: bool = True) -> None:
         with self._submission_lock:
-            if seqno < (self._next_seqno or 0):
+            if seqno < (self._next_seqno or 0) or seqno in self._skipped:
                 return
             held = self._held.pop(seqno, None)
             if held is not None:
                 held[1]._finalize(
                     error=RuntimeError(
                         f"seqno {seqno} aborted on channel {self.channel_type.value}"
-                    )
+                    ),
+                    aborted=True,
                 )
             self._skipped.add(seqno)
+            if count_abort:
+                lwd_observability.count(
+                    self.connection,
+                    self.channel_type.name,
+                    "SEND_ABORTED" if self.op == "send" else "RECV_ABORTED",
+                    seqno,
+                )
             self._advance_past_skipped()
 
     def reset_peer_baseline(self) -> None:

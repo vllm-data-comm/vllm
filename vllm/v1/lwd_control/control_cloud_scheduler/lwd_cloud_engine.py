@@ -73,6 +73,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     lwd_decode_structured_outputs,
 )
 from vllm.v1.lwd_control.lwd_control_diag import LwdControlDiag
+from vllm.v1.lwd_observability import lwd_observability
 from vllm.v1.request import Request
 
 # Sleep between retries of a full outbound queue: step metadata must not be
@@ -130,6 +131,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     """The LWD seams of a cloud engine, shared by both engine bases."""
 
     lwd_scheduler_cls = LwdCloudScheduler
+    lwd_role = "cloud"
     scheduler: LwdCloudScheduler
 
     def __init__(self, *args: Any, lwd_dp_size: int, **kwargs: Any) -> None:
@@ -382,6 +384,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 peer,
             )
             return
+        if isinstance(message, LwdC2eNotify):
+            lwd_observability.count(self._lwd_connection_of(peer), "DOWN", "C2E_SENT")
         _lwd_log_sent_to_edge(peer, message)
 
     def _lwd_prefix_replay_start(self, request: Request, hit_tokens: int) -> int:
@@ -621,6 +625,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             getattr(msg, "seqno", "-"),
         )
         connection_id = self._lwd_connection_of(peer)
+        if isinstance(msg, LwdRangeNotify):
+            lwd_observability.count(connection_id, "UP", "RANGE_RECEIVED")
         if connection_id in self._lwd_ledger.failed_connections:
             if isinstance(msg, LwdRequestNotify):
                 from vllm.v1.engine import FinishReason

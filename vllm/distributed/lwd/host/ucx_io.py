@@ -59,6 +59,7 @@ from vllm.v1.lwd_comm.data_comm.ucx_channel import (
     LwdUcxListener,
 )
 from vllm.v1.lwd_comm.data_comm.ucx_port import LwdUcxTransportPort, open_transport
+from vllm.v1.lwd_observability import lwd_observability
 
 from ..lwd_types import LwdChannelType, LwdLinkError
 
@@ -388,7 +389,16 @@ class LwdBaseUcxChannelIo:
         assert self._device_index is not None
         torch.accelerator.set_device_index(self._device_index)
         while True:
-            task = self._sq.get()
+            if lwd_observability.enabled:
+                lwd_observability.heartbeat("ucx_sender", state=f"{self.tag} waiting")
+            try:
+                task = (
+                    self._sq.get(timeout=1.0)
+                    if lwd_observability.enabled
+                    else self._sq.get()
+                )
+            except queue.Empty:
+                continue
             if task is None:
                 break
             seqno, tensor, aux_tensor, future = task
@@ -400,6 +410,13 @@ class LwdBaseUcxChannelIo:
                 )
                 with contextlib.suppress(Exception):
                     future._finalize(error=exc)
+            finally:
+                if lwd_observability.enabled:
+                    lwd_observability.heartbeat(
+                        "ucx_sender",
+                        progress=True,
+                        state=f"{self.tag} completed seqno={seqno}",
+                    )
 
     def _do_send(
         self, seqno: int | None, tensor: Any, aux_tensor: Any, future: Any
@@ -443,6 +460,7 @@ class LwdBaseUcxChannelIo:
             # bind BEFORE send: the handle must be in place before the
             # completion callback (IO thread) sets the event.
             future._bind(handles=[], done_event=event)
+            future._mark_posted()
             self._ch.send(
                 tag, stg.addr, total, ref=stg, cb=self._send_done(event, stg, future)
             )
@@ -455,6 +473,12 @@ class LwdBaseUcxChannelIo:
         self, event: LwdHostDoneEvent, stg: Any, future: Any
     ) -> Callable[[Any], None]:
         def cb(op) -> None:  # noqa: ANN001 - LwdUcxOp (lib IO thread)
+            if lwd_observability.enabled:
+                lwd_observability.heartbeat(
+                    "ucx_io_activity",
+                    progress=True,
+                    state=f"{self.tag} SEND_DONE tag={op.tag}",
+                )
             if self._tr_send_done:
                 self._tr_send_done = False
                 lwd_logger.info(
@@ -501,6 +525,12 @@ class LwdBaseUcxChannelIo:
         def cb(op) -> None:  # noqa: ANN001 - LwdUcxOp (lib IO thread)
             if self._device_index is not None:
                 torch.accelerator.set_device_index(self._device_index)
+            if lwd_observability.enabled:
+                lwd_observability.heartbeat(
+                    "ucx_io_activity",
+                    progress=True,
+                    state=f"{tag_str} RECV_DONE tag={op.tag}",
+                )
             if self._tr_recv_done:
                 self._tr_recv_done = False
                 lwd_logger.info(

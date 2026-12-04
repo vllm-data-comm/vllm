@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from vllm.logger import logger
+from vllm.v1.lwd_observability import lwd_observability
 
 from .lwd_transfer_future import LwdTransferFuture
 from .lwd_transfer_queue import LwdBaseTransferQueue
@@ -101,7 +102,15 @@ class LwdDataPlane:
         with self._lock:
             queue = self._queues.get(key)
             if queue is None:
-                self._pending_skips.setdefault(key, set()).add(seqno)
+                pending = self._pending_skips.setdefault(key, set())
+                if seqno not in pending:
+                    pending.add(seqno)
+                    lwd_observability.count(
+                        connection_id,
+                        channel_type.name,
+                        "SEND_ABORTED" if op == "send" else "RECV_ABORTED",
+                        seqno,
+                    )
                 return
         queue.skip_seqno(seqno)
 
@@ -175,7 +184,7 @@ class LwdDataPlane:
                 queue = self._make_queue(request)
                 self._queues[key] = queue
                 for seqno in sorted(self._pending_skips.pop(key, ())):
-                    queue.skip_seqno(seqno)
+                    queue.skip_seqno(seqno, count_abort=False)
         return queue.submit(request)
 
 
