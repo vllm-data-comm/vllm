@@ -67,8 +67,8 @@ class LwdCloudInputAssembler:
         self.max_num_tokens = max_num_tokens
         self.enable_lookahead = enable_lookahead
         self.prompt_stage = prompt_stage
-        self._request_connection: Callable[[str], LwdConnectionId] = (
-            lambda _req_id: LwdConnectionId(0, 0, 0)
+        self._request_connection: Callable[[str], LwdConnectionId] = lambda _req_id: (
+            LwdConnectionId(0, 0, 0)
         )
         self._up_src_ranks: dict[LwdConnectionId, int] | None = None
         self._local_rank = 0
@@ -159,17 +159,24 @@ class LwdCloudInputAssembler:
         return self.hidden_size
 
     def _window_buffer(self, numel: int) -> tuple[torch.Tensor, int]:
-        if self._window_device is None:
-            capacity = max(numel, self.max_num_tokens * self._elements_per_row())
+        if self._window_device is None or self._window_device[0].numel() < numel:
+            for event in self._window_used_events:
+                if event is not None:
+                    event.synchronize()
+            capacity = (
+                max(numel, self.max_num_tokens * self._elements_per_row())
+                if self._window_device is None
+                else numel
+            )
             self._window_device = [
                 torch.empty(capacity, dtype=torch.bfloat16, device=self.device)
                 for _ in range(2)
             ]
-        if self._window_device[0].numel() < numel:
-            self._window_device = [
-                torch.empty(numel, dtype=torch.bfloat16, device=self.device)
-                for _ in range(2)
-            ]
+            if self.device.type == "cpu":
+                self._window_used_events = [None, None]
+            else:
+                allocated = torch.cuda.current_stream(self.device).record_event()
+                self._window_used_events = [allocated, allocated]
         index = self._window_flip
         self._window_flip ^= 1
         return self._window_device[index][:numel], index
