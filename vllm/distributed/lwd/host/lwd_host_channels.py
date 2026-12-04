@@ -123,6 +123,7 @@ class LwdHostLinkPlan:
     """Everything _build_connection_ios needs, snapshotted at init."""
 
     role: str
+    device: str
     up_block_mb: int
     down_block_mb: int
     qos: LwdQosDataPlane
@@ -384,8 +385,55 @@ def _teardown_cloud_dp(cloud_id: int, dp_idx: int, reason: str) -> None:
         dp_idx,
         reason,
     )
+    if _CACHED_PLAN is not None and _CACHED_PLAN.sidecar:
+        # The daemon has no peer-restart callback. Reset every affected Edge
+        # connection explicitly; embedded transport keeps its existing hooks.
+        connections = {
+            (edge_id, cid, dp)
+            for (edge_id, cid, dp, _channel, _op), _io in tuple(_UCX_IOS.items())
+            if (cid, dp) == (cloud_id, dp_idx)
+        }
+        for edge_id, cid, dp in sorted(connections):
+            lwd_reset_peer_connection(LwdConnectionId(edge_id, cid, dp))
     for io in ios:
         io.force_teardown(reason)
+
+
+def lwd_reset_peer_connection(connection: LwdConnectionId) -> None:
+    """Reset one completed peer incarnation in sidecar mode.
+
+    A fresh Cloud registration or an Edge boot-id restart verdict drives this
+    helper for the idle-restart case. The listener, MQs and healthy daemon link
+    stay in place; only sequence and receive dedup state is reset. Queue resets
+    go through the Worker handler because the device backend owns the data-plane
+    instance used by actual submissions.
+    """
+    handler = _peer_restart_handler
+    if handler is None:
+        raise RuntimeError(
+            "peer reset arrived before the worker registered its handler"
+        )
+    ios = [
+        (channel, op, io)
+        for (edge_id, cloud_id, dp_idx, channel, op), io in tuple(_UCX_IOS.items())
+        if (edge_id, cloud_id, dp_idx)
+        == (
+            connection.edge_id,
+            connection.cloud_id,
+            connection.dp_idx,
+        )
+    ]
+    if not ios:
+        raise RuntimeError(f"no host IO registered for {connection}")
+    for channel, op, io in ios:
+        io.reset_peer_state()
+        # The Cloud RPC already invalidated early receive. The Edge path has no
+        # Cloud early-recv ledger, so neither caller should drop it again here.
+        handler(connection, channel, op, False)
+    logger.info(
+        "[LWD] reset sidecar connection %s after peer incarnation change",
+        connection,
+    )
 
 
 def lwd_init_host_channels() -> None:
@@ -463,6 +511,7 @@ def lwd_init_host_channels() -> None:
     qos = _qos_data_plane()
     plan = LwdHostLinkPlan(
         role=role,
+        device=get_current_vllm_config().device_config.device_type,
         up_block_mb=up_block_mb,
         down_block_mb=down_block_mb,
         qos=qos,
@@ -575,13 +624,10 @@ def _build_connection_ios(
                 serve = True
             io = LwdBaseUcxChannelIo(
                 channel,
-                torch.Stream(
-                    device=get_current_vllm_config().device_config.device,
-                    priority=-1,
-                ),
+                torch.Stream(device=plan.device, priority=-1),
                 LwdBaseUcxChannelIoConfig(
                     op=op,
-                    device=get_current_vllm_config().device_config.device,
+                    device=plan.device,
                     up_block_mb=plan.up_block_mb,
                     down_block_mb=plan.down_block_mb,
                     host=addr,
@@ -668,7 +714,7 @@ def lwd_add_runtime_connection(conn: LwdDPConnection) -> bool:
     if idempotent_key in _UCX_IOS:
         return True  # Already built (an idempotent replay).
     listener: LwdUcxListener | None = None
-    if plan.role == "cloud":
+    if plan.role == "cloud" and not plan.sidecar:
         listener = _UCX_LISTENERS.get(
             (conn.connection_id.cloud_id, conn.connection_id.dp_idx)
         )
@@ -799,6 +845,11 @@ def lwd_warm_up_host_channels(timeout: float | None = None) -> None:
 
 def lwd_host_channels_initialized() -> bool:
     return _UCX_CHANNELS_INITIALIZED
+
+
+def lwd_host_has_io() -> bool:
+    """Whether this process is an endpoint owning at least one Host IO."""
+    return bool(_UCX_IOS)
 
 
 def lwd_get_host_io(

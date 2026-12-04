@@ -119,3 +119,36 @@ def test_unembed_waits_for_receive_completion_before_lm_head(
 
     assert event.ready
     assert output.sampled_token_ids == [[1, 1]]
+
+
+def test_zero_row_unembed_skips_transport_and_lm_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A terminal ERROR C2E has no DOWN frame and needs no model execution."""
+    event = _ReceiveEvent()
+    runner = _EdgeRunner(_model_config(tmp_path), event)
+    monkeypatch.setattr(
+        runner,
+        "get_model",
+        lambda: pytest.fail("zero-row UNEMBED must not run lm_head"),
+    )
+    worker = runner.worker
+    assert worker is not None
+    monkeypatch.setattr(
+        worker.comm_service,
+        "submit_recv",
+        lambda request: pytest.fail("zero-row UNEMBED must not submit DOWN receive"),
+    )
+    batch = LwdUnembedBatch(
+        req_ids=["request-a"],
+        num_accept_tokens=[0],
+        recv_num_elements=0,
+        top_id_ths=[[]],
+    )
+
+    output = runner.execute_lwd_unembed(-1, batch)
+
+    assert output.req_ids == ["request-a"]
+    assert output.req_id_to_index == {"request-a": 0}
+    assert output.sampled_token_ids == [[]]
+    assert not event.ready

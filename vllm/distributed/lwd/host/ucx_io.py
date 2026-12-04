@@ -344,12 +344,14 @@ class LwdBaseUcxChannelIo:
     def wait_ready(self, timeout: float | None = None) -> bool:
         return self._ch.wait_ready(timeout=timeout)
 
+    def reset_peer_state(self) -> None:
+        """Clear per-incarnation receive dedup without breaking a healthy link."""
+        with self._skip_lock:
+            self._skip_armed.clear()
+            self._skip_peer_session = getattr(self._ch, "peer_session", None)
+
     def force_teardown(self, reason: str) -> None:
-        """Linked teardown (control-plane restart verdict): tear the link
-        down at once — in-flight ops end with ERROR (the containment
-        catches them per request) and the connect side rebuilds. The
-        daemon port's fail detaches the session instead, so this stays an
-        embedded-mode operation."""
+        """Fail the current link and let the transport supervisor rebuild it."""
         with self._skip_lock:
             self._skip_armed.clear()
         self._ch.fail(reason)

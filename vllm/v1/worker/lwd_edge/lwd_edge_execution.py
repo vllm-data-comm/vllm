@@ -428,11 +428,26 @@ class LwdEdgeExecutionMixin:
     def execute_lwd_unembed(
         self, seqno: int, batch_meta: LwdUnembedBatch
     ) -> ModelRunnerOutput:
-        model = self.get_model()
-        connection = connection_from(batch_meta)
         if not batch_meta.req_ids:
             return self._lwd_watermarked_output()
+        if batch_meta.recv_num_elements == 0:
+            # Control-only terminal rows carry no DOWN frame. In particular,
+            # link-error settlement uses down_seqno=-1 and must not submit a
+            # receive or run lm_head before the scheduler can deliver ERROR.
+            output = self._lwd_watermarked_output()
+            output.req_ids = list(batch_meta.req_ids)
+            output.req_id_to_index = {
+                req_id: index for index, req_id in enumerate(batch_meta.req_ids)
+            }
+            output.sampled_token_ids = (
+                [list(token_ids) for token_ids in batch_meta.token_ids]
+                if batch_meta.token_ids
+                else [[] for _ in batch_meta.req_ids]
+            )
+            return output
 
+        model = self.get_model()
+        connection = connection_from(batch_meta)
         _t0 = time.monotonic()
         try:
             assert self.worker is not None

@@ -469,8 +469,8 @@ class _Account:
 
     def __init__(self, connection_id: tuple[str, int, int]) -> None:
         self.connection_id = connection_id
-        self.pending_batches = {}
-        self.dropped = []
+        self.pending_batches: dict[int, set[str]] = {}
+        self.dropped: list[str] = []
 
     def drop_request(self, request_id: str) -> None:
         self.dropped.append(request_id)
@@ -484,15 +484,17 @@ class _SchedBase:
     methods reference but do not need real logic for."""
 
     def __init__(self) -> None:
-        self.requests = {}
+        self.requests: dict[str, Any] = {}
         self.vllm_config = None
-        self._lwd_route = {}
+        self._lwd_route: dict[str, tuple[str, int, int]] = {}
         self._lwd_accounts = {_CONNECTION: _Account(_CONNECTION)}
-        self._lwd_req_id_to_client = {}
+        self._lwd_req_id_to_client: dict[str, int] = {}
         self.lwd_model_family = LwdModelFamily()
-        self._lwd_pending_refills = deque()
-        self._lwd_aborted_req_ids = {_CONNECTION: []}
-        self._lwd_announced_refills = set()
+        self._lwd_pending_refills: deque[Any] = deque()
+        self._lwd_aborted_req_ids: dict[tuple[str, int, int], list[str]] = {
+            _CONNECTION: []
+        }
+        self._lwd_announced_refills: set[tuple[tuple[str, int, int], int]] = set()
 
     def _lwd_validate_request(self, request: NS) -> None:
         pass
@@ -759,6 +761,29 @@ class TestOutputGrouping:
         assert out.new_token_ids == [42]
         assert results[3].finished_requests == {"r1"}
         assert "r1" not in sched._lwd_req_id_to_client
+
+    def test_zero_token_error_reaches_pinned_client(self) -> None:
+        """A link-error C2E needs no DOWN payload to settle the Edge request."""
+        sched = _make_sched()
+        request = _request("r1", client_index=3)
+        request.lwd_prefix_nonce = 7
+        sched.requests["r1"] = request
+        sched._lwd_route["r1"] = _CONNECTION
+        sched._lwd_req_id_to_client["r1"] = 3
+        sched.lwd_on_tokens = None
+        sched.lwd_on_finish = None
+        notify = _notify(["r1"], [_FinishReason.ERROR])
+        notify.num_accepted_tokens = [0]
+        notify.prefix_nonces = [7]
+
+        results = _unembed_step(sched, notify, {"r1": []})
+
+        (out,) = results[3].outputs
+        assert out.new_token_ids == []
+        assert out.finish_reason.code == _FinishReason.ERROR
+        assert results[3].finished_requests == {"r1"}
+        assert request.finished
+        assert "r1" not in sched._lwd_route
 
 
 if __name__ == "__main__":

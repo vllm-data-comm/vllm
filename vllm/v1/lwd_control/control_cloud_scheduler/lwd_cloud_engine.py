@@ -226,6 +226,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
         self._lwd_init_prefix_cache()
         self._lwd_edges: set[LwdPeer] = set()
+        self._lwd_seen_connections: set[LwdConnectionId] = set()
         self._lwd_ledger = LwdCloudLedger(self.scheduler)
         self.scheduler.lwd_hash_block_size = self._lwd_hash_block_size
         prefix_hash_block_size = self._lwd_hash_block_size
@@ -332,20 +333,59 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_decode(self, payload: bytes) -> LwdMessage:
         return lwd_decode_edge_to_cloud(payload)
 
+    def _lwd_reset_sidecar_peer(self, connection: LwdConnectionId) -> bool | None:
+        """Reset an idle sidecar connection after a fresh Edge registration."""
+        topology = self.lwd_config.topology
+        host_plane = topology.deployment.data_plane_host
+        if (
+            not topology.is_host_comm
+            or host_plane is None
+            or host_plane.deployment != "sidecar"
+        ):
+            return None
+        try:
+            results = self.model_executor.collective_rpc(
+                "lwd_reset_peer_connection", args=(connection,)
+            )
+        except Exception:
+            lwd_logger.exception(
+                "[LWD][cloud] sidecar peer reset failed for %s", connection
+            )
+            return False
+        reset_count = sum(result is True for result in results)
+        if reset_count != 1:
+            lwd_logger.error(
+                "[LWD][cloud] sidecar peer reset for %s expected one endpoint "
+                "worker, got %d",
+                connection,
+                reset_count,
+            )
+            return False
+        return True
+
     def _lwd_handle_peer_registered(self, peer: LwdPeer) -> None:
         """Engine thread: remember the edge and send it the scheduling
         limits before anything else."""
+        connection = self._lwd_connection_of(peer)
+        is_restart = connection in self._lwd_seen_connections
+        reset_result = self._lwd_reset_sidecar_peer(connection) if is_restart else None
+        if reset_result is False:
+            # Do not hang the next request behind a failed reset: admission
+            # will fail it explicitly. A later fresh session may retry.
+            self._lwd_ledger.failed_connections.add(connection)
+        elif reset_result is True:
+            self._lwd_ledger.failed_connections.discard(connection)
+        self._lwd_seen_connections.add(connection)
         self._lwd_edges.add(peer)
         # A (re)registered edge is a NEW process incarnation: its seqno
         # streams restart from zero, so the connection's old-incarnation
-        # bookkeeping must not gate the new one. _lwd_latest_seqnos kept
-        # the old stream's high-water mark, dropping the new stream's
+        # bookkeeping must not gate the new one. The ledger's latest_seqnos
+        # kept the old stream's high-water mark, dropping the new stream's
         # first RangeNotify as a "duplicate" — the request hung with its
         # UP frame already sent and nothing posted to receive it. (This
         # callback fires only for a fresh registration or a session
         # replacement, never for the same process's retried hellos, so
         # the reset cannot fire on a mere link blip.)
-        connection = self._lwd_connection_of(peer)
         self._lwd_ledger.latest_seqnos.pop(connection, None)
         self._lwd_ledger.pending_seqnos.pop(connection, None)
         self._lwd_send_until_queued(peer, self._lwd_cloud_params)
@@ -623,18 +663,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         connection_id = self._lwd_connection_of(peer)
         if connection_id in self._lwd_ledger.failed_connections:
             if isinstance(msg, LwdRequestNotify):
-                from vllm.v1.engine import FinishReason
-
-                self._lwd_send_until_queued(
-                    peer,
-                    LwdC2eNotify(
-                        hidden_num_elements=0,
-                        top_id_ths=[[]],
-                        num_accepted_tokens=[0],
-                        req_ids=[msg.request_id],
-                        finish_reasons=[int(FinishReason.ERROR)],
-                    ),
-                )
+                self._lwd_send_error_c2e(peer, msg.request_id, msg.prefix_nonce)
             return
         if isinstance(msg, LwdRangeNotify):
             # Every request id in the batch enters the cloud namespace once.
@@ -663,6 +692,24 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_connection_of(self, peer: LwdPeer) -> LwdConnectionId:
         return LwdConnectionId(
             peer.instance_id, self.lwd_config.instance_id, peer.dp_rank
+        )
+
+    def _lwd_send_error_c2e(
+        self, peer: LwdPeer, request_id: str, prefix_nonce: int = 0
+    ) -> None:
+        """Settle one Edge request explicitly when no DOWN carrier can exist."""
+        from vllm.v1.engine import FinishReason
+
+        self._lwd_send_until_queued(
+            peer,
+            LwdC2eNotify(
+                hidden_num_elements=0,
+                top_id_ths=[[]],
+                num_accepted_tokens=[0],
+                req_ids=[request_id],
+                finish_reasons=[int(FinishReason.ERROR)],
+                prefix_nonces=[prefix_nonce],
+            ),
         )
 
     def _lwd_apply_topology_increment(self, increment: LwdTopologyIncrement) -> None:
@@ -1265,8 +1312,14 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             request_id
             for request_id, peer in ledger.request_routes.items()
             if self._lwd_connection_of(peer) == connection
+            and request_id not in ledger.retired_req_ids
         ]
         for request_id in request_ids:
+            self._lwd_send_error_c2e(
+                ledger.request_routes[request_id],
+                unwrap_req_id(request_id),
+                ledger.request_nonces.get(request_id, 0),
+            )
             if request_id not in getattr(self.scheduler, "requests", {}):
                 # Same abort-before-ADD race as a plain abort: guard the
                 # queued ADD so it drops instead of resurrecting the request.
