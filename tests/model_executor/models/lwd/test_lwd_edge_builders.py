@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import save_file
-from transformers import DeepseekV4Config, Qwen3_5Config
+from transformers import DeepseekV4Config, Glm5NextConfig, Qwen3_5Config
 
 from vllm.config import DeviceConfig, ModelConfig, VllmConfig, set_current_vllm_config
 from vllm.distributed import (
@@ -336,3 +336,128 @@ def test_qwen35_builder_reuses_native_multimodal_surface_without_decoder(
         model.embed_input_ids(token_ids),
         model.language_model.model.embed_tokens(token_ids),
     )
+
+
+def _glm5next_config() -> Glm5NextConfig:
+    return Glm5NextConfig(
+        architectures=["Glm5NextForConditionalGeneration"],
+        text_config={
+            "hidden_size": 4,
+            "vocab_size": 8,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 1,
+            "num_key_value_heads": 1,
+            "layer_types": ["full_attention"],
+            "max_position_embeddings": 16,
+            "swiglu_limit": 10000.0,
+        },
+        vision_config={
+            "depth": 1,
+            "hidden_size": 4,
+            "intermediate_size": 8,
+            "num_heads": 1,
+            "out_hidden_size": 4,
+            "projection_intermediate_size": 8,
+            "patch_size": 1,
+            "spatial_merge_size": 1,
+            "temporal_patch_size": 1,
+            "in_channels": 3,
+            "rms_norm_eps": 1e-5,
+            "swiglu_limit": 10000.0,
+        },
+    )
+
+
+def test_glm5next_builder_reuses_native_multimodal_surface_without_decoder(
+    tmp_path: Path,
+    single_rank: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("vllm.utils.torch_utils.is_pin_memory_available", lambda: False)
+    vllm_config = _vllm_config(tmp_path, _glm5next_config())
+    loader = LwdEdgeModelLoader(vllm_config.load_config, vllm_config)
+
+    with set_current_vllm_config(vllm_config):
+        model = loader.create_model(vllm_config, vllm_config.model_config)
+
+    module_names = {name for name, _ in model.named_modules()}
+    assert "visual" in module_names
+    assert "language_model.model.embed_tokens" in module_names
+    assert "language_model.lm_head" in module_names
+    assert not any(
+        marker in name
+        for name in module_names
+        if name.startswith("language_model.")
+        for marker in ("layers", "norm", "mtp", "mamba", "moe")
+    )
+    token_ids = torch.tensor([1, 3])
+    assert torch.equal(
+        model.embed_input_ids(token_ids),
+        model.language_model.model.embed_tokens(token_ids),
+    )
+
+    image_embeds = torch.randn(2, 4, dtype=model.visual.dtype)
+    embeddings = model.embed_multimodal(
+        image_embeds=image_embeds,
+        image_grid_thw=torch.tensor([[1, 1, 2]]),
+    )
+    assert embeddings is not None
+    assert len(embeddings) == 1
+    torch.testing.assert_close(embeddings[0], image_embeds)
+
+
+def test_glm5next_loader_loads_real_checkpoint(
+    tmp_path: Path,
+    single_rank: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("vllm.utils.torch_utils.is_pin_memory_available", lambda: False)
+    monkeypatch.setattr(torch.accelerator, "empty_cache", lambda: None)
+    hf_config = _glm5next_config()
+    vllm_config = _vllm_config(tmp_path, hf_config)
+    vllm_config.load_config.load_format = "safetensors"
+    loader = LwdEdgeModelLoader(vllm_config.load_config, vllm_config)
+    with set_current_vllm_config(vllm_config):
+        source_model = loader.create_model(vllm_config, vllm_config.model_config)
+
+    generator = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        for parameter in source_model.parameters():
+            if parameter.is_floating_point():
+                parameter.uniform_(-0.1, 0.1, generator=generator)
+    expected_state = {
+        name: tensor.detach().clone().contiguous()
+        for name, tensor in source_model.state_dict().items()
+    }
+    checkpoint = {}
+    expected_loaded = {}
+    language_weights = {
+        "language_model.model.embed_tokens.weight",
+        "language_model.lm_head.weight",
+    }
+    for name, tensor in expected_state.items():
+        original_name = name
+        if name.startswith("language_model.model."):
+            name = name.replace("language_model.model.", "model.language_model.", 1)
+        elif name.startswith("language_model.lm_head."):
+            name = name.removeprefix("language_model.")
+        elif name.startswith("visual."):
+            name = f"model.{name}"
+        if original_name in language_weights:
+            tensor = tensor[: hf_config.text_config.vocab_size].clone()
+        checkpoint[name] = tensor
+        expected_loaded[original_name] = tensor
+    save_file(checkpoint, str(tmp_path / "model.safetensors"))
+
+    with set_current_vllm_config(vllm_config):
+        loaded_model = loader.load_model(
+            vllm_config=vllm_config, model_config=vllm_config.model_config
+        )
+
+    loaded_state = loaded_model.state_dict()
+    assert loaded_state.keys() == expected_state.keys()
+    for name, expected in expected_loaded.items():
+        actual = loaded_state[name]
+        if name in language_weights:
+            actual = actual[: hf_config.text_config.vocab_size]
+        torch.testing.assert_close(actual, expected.to(actual.dtype))
