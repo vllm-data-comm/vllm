@@ -572,6 +572,11 @@ class LwdTopology:
         """True when ``data_plane_comm`` is host: edge and cloud are separate worlds."""
         return self.deployment.data_plane_comm == "host"
 
+    @property
+    def allows_sparse_instance_ids(self) -> bool:
+        """Whether instance IDs are role-unique identities rather than indices."""
+        return self.deployment.scene == "lwd_cluster" and self.is_host_comm
+
     def rpc_port_owner(self, endpoint: str) -> int | None:
         """Edge instance that declares `endpoint` as its `api.rpc_port`."""
         for edge in self.edges:
@@ -606,10 +611,7 @@ class LwdTopology:
     def order_instances(
         cls, instances: tuple[LwdInstance, ...]
     ) -> tuple[LwdInstance, ...]:
-        instances = tuple(sorted(instances, key=lambda instance: instance.id))
-        if [instance.id for instance in instances] != list(range(len(instances))):
-            raise ValueError("[LWD] Instance IDs must be unique and contiguous from 0")
-        return instances
+        return tuple(sorted(instances, key=lambda instance: instance.id))
 
     @model_validator(mode="after")
     def fill_host_qos(self) -> "LwdTopology":
@@ -622,9 +624,24 @@ class LwdTopology:
             object.__setattr__(self, "qos", _host_qos_defaults(self.qos))
         return self
 
+    def _validate_instance_ids(self) -> None:
+        allow_sparse = self.allows_sparse_instance_ids
+        for instances in (self.edges, self.clouds):
+            identities = [instance.id for instance in instances]
+            if allow_sparse:
+                if len(set(identities)) != len(identities):
+                    raise ValueError(
+                        "[LWD] Instance IDs must be unique within each role"
+                    )
+            elif identities != list(range(len(instances))):
+                raise ValueError(
+                    "[LWD] Instance IDs must be unique and contiguous from 0"
+                )
+
     def validate_layout(self) -> None:
         """Validate instance links and placement without initializing communication."""
         assert self.instance_links is not None
+        self._validate_instance_ids()
         if (self.deployment.edges_num, self.deployment.clouds_num) != (
             len(self.edges),
             len(self.clouds),
@@ -634,8 +651,10 @@ class LwdTopology:
             )
         if len(set(self.instance_links)) != len(self.instance_links):
             raise ValueError("[LWD] duplicate instance link")
+        edge_ids = {instance.id for instance in self.edges}
+        cloud_ids = {instance.id for instance in self.clouds}
         if any(
-            link.edge >= len(self.edges) or link.cloud >= len(self.clouds)
+            link.edge not in edge_ids or link.cloud not in cloud_ids
             for link in self.instance_links
         ):
             raise ValueError("[LWD] instance_links: unknown edge/cloud instance")
@@ -718,7 +737,7 @@ class LwdTopology:
             if edge.coordination is None or not edge.coordination.enabled:
                 continue
             linked_clouds = (
-                self.clouds[link.cloud]
+                self.instance("cloud", link.cloud)
                 for link in self.instance_links
                 if link.edge == edge.id
             )
@@ -1006,9 +1025,9 @@ class LwdTopology:
             local_id = link.edge if role == "edge" else link.cloud
             if local_id != instance_id:
                 continue
-            for edge_dp, cloud_dp in zip(
-                self.edges[link.edge].dp, self.clouds[link.cloud].dp
-            ):
+            edge = self.instance("edge", link.edge)
+            cloud = self.instance("cloud", link.cloud)
+            for edge_dp, cloud_dp in zip(edge.dp, cloud.dp):
                 result.append(
                     LwdDPConnection(
                         LwdConnectionId(link.edge, link.cloud, edge_dp.dp_idx),
@@ -1169,7 +1188,7 @@ def diff_topology(
 
     Preconditions: both topologies come from ``from_dict``, so the full
     layout validation (scene shape, port uniqueness, count consistency,
-    contiguous instance ids, link completeness) already ran. The rules, in
+    scene-specific instance ids, link completeness) already ran. The rules, in
     order:
 
     * R0 the scene stays the same: ``edge_share`` (the single structural
@@ -1194,9 +1213,9 @@ def diff_topology(
       validation (full-mesh completeness) already pins the link set, so no
       shape-specific check is needed.
 
-    Instance ids are append-only by construction: layout validation
-    requires ids unique and contiguous from 0, so a valid addition can
-    only append the next id."""
+    Existing instance ids cannot be removed or changed. Host-comm
+    ``lwd_cluster`` additions may use any unused non-negative ids; other
+    layouts retain their contiguous-id contract."""
     if old.digest == new.digest:
         return LwdTopologyIncrement((), (), (), new)
     if old.deployment.scene != new.deployment.scene:

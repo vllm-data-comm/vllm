@@ -13,7 +13,12 @@ import torch
 
 from vllm.config.lwd import LwdConnectionId
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
-from vllm.v1.core.sched.output import LwdBatch, LwdBatchType, SchedulerOutput
+from vllm.v1.core.sched.output import (
+    LwdBatch,
+    LwdBatchType,
+    LwdEmbedBatch,
+    SchedulerOutput,
+)
 from vllm.v1.core.sched.request_queue import FCFSRequestQueue, SchedulingPolicy
 from vllm.v1.engine import EngineCoreRequestType
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_engine import (
@@ -137,6 +142,13 @@ def _scheduler(request: _Request) -> LwdCloudScheduler:
     scheduler.dynamic_sd_lookup = None
     scheduler.lwd_prefix_hits = {}
     scheduler.lwd_finished_records = {}
+    scheduler.vllm_config = SimpleNamespace(
+        lwd_config=SimpleNamespace(
+            instance_id=0,
+            topology=SimpleNamespace(allows_sparse_instance_ids=True),
+        ),
+        parallel_config=SimpleNamespace(data_parallel_index=0),
+    )
     return scheduler
 
 
@@ -481,6 +493,7 @@ def test_abort_only_embed_and_non_embed_retry_do_not_lose_notice() -> None:
     assert out.lwd_batch.seqno == -1
     assert out.lwd_batch.batch_type is LwdBatchType.LWD_EMBED
     assert out.lwd_batch.batch_meta.aborted_req_ids == ["p"]
+    assert out.lwd_batch.batch_meta.connection_id == _CONNECTION
     assert scheduler._lwd_abort_pending == []
 
     scheduler._lwd_abort_pending = ["q"]
@@ -488,6 +501,66 @@ def test_abort_only_embed_and_non_embed_retry_do_not_lose_notice() -> None:
     scheduler._lwd_attach_abort_notice(out)
     assert scheduler._lwd_abort_pending == ["q"]
     assert out.lwd_batch.batch_type is LwdBatchType.LWD_UNEMBED
+
+
+def test_abort_only_notices_use_sparse_connections_without_mixing_edges() -> None:
+    scheduler = _scheduler(_request("e40-p"))
+    scheduler.vllm_config.lwd_config.instance_id = 900
+    scheduler._lwd_abort_pending = ["e40-p", "e3-q"]
+
+    first = SchedulerOutput.make_empty()
+    scheduler._lwd_attach_abort_notice(first)
+    assert first.lwd_batch.batch_meta.connection_id == LwdConnectionId(40, 900, 0)
+    assert first.lwd_batch.batch_meta.aborted_req_ids == ["e40-p"]
+    assert scheduler._lwd_abort_pending == ["e3-q"]
+
+    second = SchedulerOutput.make_empty()
+    scheduler._lwd_attach_abort_notice(second)
+    assert second.lwd_batch.batch_meta.connection_id == LwdConnectionId(3, 900, 0)
+    assert second.lwd_batch.batch_meta.aborted_req_ids == ["e3-q"]
+    assert scheduler._lwd_abort_pending == []
+
+    scheduler._lwd_abort_pending = ["e40-r", "e3-s"]
+    existing = SchedulerOutput.make_empty()
+    existing.lwd_batch = LwdBatch(
+        LwdBatchType.LWD_EMBED,
+        7,
+        LwdEmbedBatch(connection_id=LwdConnectionId(3, 900, 0)),
+    )
+    scheduler._lwd_attach_abort_notice(existing)
+    assert existing.lwd_batch.batch_meta.aborted_req_ids == ["e3-s"]
+    assert scheduler._lwd_abort_pending == ["e40-r"]
+
+
+@pytest.mark.parametrize(
+    ("scene", "host"), [("edge_share", True), ("lwd_cluster", False)]
+)
+def test_abort_notice_connection_is_unchanged_outside_host_cluster(
+    scene: str, host: bool
+) -> None:
+    scheduler = _scheduler(_request("e40-p"))
+    scheduler.vllm_config.lwd_config.instance_id = 900
+    scheduler.vllm_config.lwd_config.topology = SimpleNamespace(
+        allows_sparse_instance_ids=False,
+        is_host_comm=host,
+        deployment=SimpleNamespace(scene=scene),
+    )
+    scheduler._lwd_abort_pending = ["e40-p"]
+
+    out = SchedulerOutput.make_empty()
+    scheduler._lwd_attach_abort_notice(out)
+    assert out.lwd_batch.batch_meta.connection_id == LwdConnectionId(0, 0, 0)
+
+    scheduler._lwd_abort_pending = ["e40-q"]
+    existing = SchedulerOutput.make_empty()
+    existing.lwd_batch = LwdBatch(
+        LwdBatchType.LWD_EMBED,
+        8,
+        LwdEmbedBatch(connection_id=LwdConnectionId(40, 900, 0)),
+    )
+    scheduler._lwd_attach_abort_notice(existing)
+    assert existing.lwd_batch.batch_meta.aborted_req_ids == ["e40-q"]
+    assert scheduler._lwd_abort_pending == []
 
 
 def test_pending_abort_keeps_native_engine_alive(

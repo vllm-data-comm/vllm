@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lwd_config_under_test import LwdConnectionId, LwdTopology
+from lwd_config_under_test import LwdConfig, LwdConnectionId, LwdTopology
 from sample_topologies import PAYLOADS, topology_payload
 
 
@@ -326,6 +326,72 @@ def host_payload(name: str = "s2_edge_share_2dp.yaml") -> dict:
             dp["data_port"] = port
             port += 1
     return raw
+
+
+def sparse_host_cluster_payload() -> dict:
+    """An unordered, non-contiguous host cluster with coordination enabled."""
+    raw = host_payload("s4_lwd_cluster_2dp.yaml")
+    for instance, identity in zip(raw["edges"], (40, 2), strict=True):
+        instance["id"] = identity
+    for instance, identity in zip(raw["clouds"], (900, 7), strict=True):
+        instance["id"] = identity
+    raw["edges"].reverse()
+    raw["clouds"].reverse()
+    raw["instance_links"] = [
+        {"edge": edge["id"], "cloud": cloud["id"]}
+        for edge in raw["edges"]
+        for cloud in raw["clouds"]
+    ]
+    return raw
+
+
+def test_host_cluster_accepts_unordered_sparse_instance_ids() -> None:
+    topology = LwdTopology.from_dict(sparse_host_cluster_payload())
+
+    assert [edge.id for edge in topology.edges] == [2, 40]
+    assert [cloud.id for cloud in topology.clouds] == [7, 900]
+    connections = topology.connections("edge", 40)
+    assert {
+        (c.connection_id.edge_id, c.connection_id.cloud_id, c.connection_id.dp_idx)
+        for c in connections
+    } == {(40, cloud, dp) for cloud in (7, 900) for dp in (0, 1)}
+    assert all(c.edge.addr == "10.0.0.1" for c in connections)
+    assert {c.cloud.addr for c in connections} == {"10.1.0.1", "10.1.0.2"}
+    selected = LwdConfig.from_topology("unused", "cloud", 900, topology)
+    assert selected.instance.id == 900
+    assert {c.connection_id.edge_id for c in selected.connections} == {2, 40}
+    assert {c.connection_id.dp_idx for c in selected.connections} == {0, 1}
+
+    reordered = sparse_host_cluster_payload()
+    reordered["edges"].reverse()
+    reordered["clouds"].reverse()
+    reordered["instance_links"].reverse()
+    assert LwdTopology.from_dict(reordered).digest == topology.digest
+
+
+def test_host_cluster_rejects_duplicate_and_unknown_sparse_ids() -> None:
+    duplicate = sparse_host_cluster_payload()
+    duplicate["edges"][1]["id"] = duplicate["edges"][0]["id"]
+    with pytest.raises(ValueError, match="unique within each role"):
+        LwdTopology.from_dict(duplicate)
+
+    unknown = sparse_host_cluster_payload()
+    unknown["instance_links"][0]["edge"] = 0
+    with pytest.raises(ValueError, match="unknown edge/cloud"):
+        LwdTopology.from_dict(unknown)
+
+
+def test_sparse_instance_ids_remain_rejected_outside_host_cluster() -> None:
+    shared = minimal_edge_share_payload()
+    shared["edges"][0]["id"] = 7
+    shared["instance_links"] = [{"edge": 7, "cloud": 0}]
+    with pytest.raises(ValueError, match="unique and contiguous"):
+        LwdTopology.from_dict(shared)
+
+    device = cloud_reuse(1)
+    device["edges"][1]["id"] = 3
+    with pytest.raises(ValueError, match="unique and contiguous"):
+        LwdTopology.from_dict(device)
 
 
 @pytest.mark.parametrize("name", HOST_SAMPLES)

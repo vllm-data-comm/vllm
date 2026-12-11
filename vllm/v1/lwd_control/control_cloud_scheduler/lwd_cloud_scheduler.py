@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
 
+from vllm.config.lwd import LwdConnectionId
 from vllm.lwd_logger import lwd_logger
 from vllm.v1.core.kv_cache_utils import KVCacheBlock
 from vllm.v1.core.sched.output import (
@@ -457,10 +458,56 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 remaining,
             )
 
-    def _lwd_attach_abort_notice(self, out: SchedulerOutput) -> None:
-        pending = self._lwd_abort_pending
-        if not pending:
+    def _lwd_abort_connection(self, request_id: str) -> LwdConnectionId:
+        edge_id, _ = parse_edge_id(request_id)
+        lwd_config = self.vllm_config.lwd_config
+        assert lwd_config is not None
+        return LwdConnectionId(
+            edge_id,
+            lwd_config.instance_id,
+            self.vllm_config.parallel_config.data_parallel_index,
+        )
+
+    def _lwd_attach_sparse_abort_notice(self, out: SchedulerOutput) -> None:
+        grouped: dict[LwdConnectionId, list[str]] = {}
+        for request_id in self._lwd_abort_pending:
+            grouped.setdefault(self._lwd_abort_connection(request_id), []).append(
+                request_id
+            )
+
+        batch = out.lwd_batch
+        if batch is None:
+            connection, request_ids = next(iter(grouped.items()))
+            out.lwd_batch = LwdBatch(
+                batch_type=LwdBatchType.LWD_EMBED,
+                seqno=-1,
+                batch_meta=LwdEmbedBatch(
+                    aborted_req_ids=request_ids,
+                    connection_id=connection,
+                ),
+            )
+        elif batch.batch_type is LwdBatchType.LWD_EMBED and isinstance(
+            batch.batch_meta, LwdEmbedBatch
+        ):
+            connection = batch.batch_meta.connection_id
+            request_ids = grouped.get(connection, [])
+            if not request_ids:
+                return
+            existing = list(batch.batch_meta.aborted_req_ids or ())
+            batch.batch_meta.aborted_req_ids = existing + [
+                request_id for request_id in request_ids if request_id not in existing
+            ]
+        else:
             return
+        sent = set(request_ids)
+        self._lwd_abort_pending = [
+            request_id
+            for request_id in self._lwd_abort_pending
+            if request_id not in sent
+        ]
+
+    def _lwd_attach_legacy_abort_notice(self, out: SchedulerOutput) -> None:
+        pending = self._lwd_abort_pending
         batch = out.lwd_batch
         if batch is None:
             out.lwd_batch = LwdBatch(
@@ -478,6 +525,17 @@ class LwdCloudScheduler(LwdBaseScheduler):
         else:
             return
         self._lwd_abort_pending = []
+
+    def _lwd_attach_abort_notice(self, out: SchedulerOutput) -> None:
+        if not self._lwd_abort_pending:
+            return
+        lwd_config = self.vllm_config.lwd_config
+        assert lwd_config is not None
+        topology = lwd_config.topology
+        if topology.allows_sparse_instance_ids:
+            self._lwd_attach_sparse_abort_notice(out)
+            return
+        self._lwd_attach_legacy_abort_notice(out)
 
     def update_from_output(
         self,

@@ -55,6 +55,8 @@ schema and a multi-edge example.
 | `dp[].data_port` | Cloud-only, required on every cloud DP in host mode; the edge never listens |
 | `deployment.hccl_world_size`, `dp[].ranks` | Must be omitted in host mode |
 
+For `scene: lwd_cluster` with host comm, `edges[].id` and `clouds[].id` are opaque non-negative identities: each role requires uniqueness, but IDs may start anywhere, contain gaps and appear in any YAML order. `instance_links` and each launch's `lwd_config.instance_id` reference these literal IDs. Other scenes and device comm retain the zero-based contiguous instance-ID contract. The `dp_idx` numbering rules are unchanged.
+
 `submit_wait_ready_s` is not a YAML field. The bounded submit-time reconnect wait is fixed by the code constant `LWD_SUBMIT_WAIT_READY_S = 5.0` in the vllm-ascend host-channel wiring and passed only to the internal `LwdNpuUcxChannelIoConfig`.
 
 `LwdTopology.validate_layout` dispatches to `_validate_host_layout`, which fails startup when ranks or `hccl_world_size` are present, when an edge declares `data_port`, when a cloud DP lacks it, or when one address repeats a `data_port`. The DP layout follows the role on both data planes: the engine dispatch requires `data_parallel_size == 1` for the edge (one process serves every DP connection) and `data_parallel_size == len(instance.dp)` for the cloud, and the control plane re-checks it with the launched DP size. Host mode does not support tensor parallelism on the edge: only edge TP rank 0 holds the host links and there is no cross-TP aggregation path, so a TP>1 edge fails at its first UP submit with a missing-IO error. Cloud tensor parallelism is unaffected.
