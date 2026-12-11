@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Business messages of the LWD edge-cloud control plane.
+"""Control-plane messages exchanged between the LWD edge and cloud.
 
 Ported from the `prefill_only_chunked_prefill_mm` branch. Messages carry
 scheduling metadata only; tensors travel on the data plane. The control link
