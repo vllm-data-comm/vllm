@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Socket-free handshake state machines of the LWD control link.
+"""Socket-free handshake state machines for the LWD control link.
 
 The edge registers with `LwdLinkHello` until the cloud answers with
 `LwdLinkAccept` or `LwdLinkReject`. Each cloud DP rank keeps independent
