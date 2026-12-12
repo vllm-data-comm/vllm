@@ -53,6 +53,7 @@ from vllm.config.lwd.topology import (
 )
 from vllm.distributed.parallel_state import get_tensor_model_parallel_rank
 from vllm.logger import logger
+from vllm.v1.lwd_comm.data_comm import ucx_channel as _ucx_backend
 from vllm.v1.lwd_comm.data_comm.ucx_channel import LwdUcxListener
 from vllm.v1.lwd_comm.lwd_up_payload import hash_layer_count
 from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
@@ -86,10 +87,11 @@ LWD_SUBMIT_WAIT_READY_S = 5.0
 
 # (edge_id, cloud_id, dp_idx, channel, op) -> LwdBaseUcxChannelIo
 _UCX_IOS: dict[tuple[int, int, int, LwdChannelType, str], LwdBaseUcxChannelIo] = {}
-# (cloud_id, dp_idx) -> the cloud DP's shared listener (handshake entry only;
-# data flows over RoCE). There is no stop(): the accept thread is a daemon and
+# (backend, cloud_id, dp_idx) -> the cloud DP's shared listener (handshake
+# entry only; data flows over RoCE). Backend-keyed so uct and ucp listeners
+# never share a port. There is no stop(): the accept thread is a daemon and
 # dies with the process.
-_UCX_LISTENERS: dict[tuple[int, int], LwdUcxListener] = {}
+_UCX_LISTENERS: dict[tuple[str, int, int], LwdUcxListener] = {}
 _UCX_CHANNELS_INITIALIZED = False
 
 
@@ -128,6 +130,7 @@ class LwdHostLinkPlan:
     down_block_mb: int
     qos: LwdQosDataPlane
     sidecar: bool
+    backend: str = "uct"
 
 
 def lwd_data_plane_comm() -> str:
@@ -312,23 +315,25 @@ def _host_memory_need_mb(channels: int, *, up_block_mb: int, down_block_mb: int)
 
 
 def _ensure_cloud_listener(
-    conn: LwdDPConnection, addr: str, port: int
+    conn: LwdDPConnection, addr: str, port: int, backend: str = "uct"
 ) -> LwdUcxListener:
     """The cloud DP's shared listener, created on its first connection.
 
     In cloud_share / lwd_cluster several edges connect to the same
     (cloud_id, dp_idx) and all of them arrive on the same addr:port, so
     they must reuse one listener: a second bind would fail with "address
-    already in use" and overwrite the registry entry.
+    already in use" and overwrite the registry entry. The registry is
+    backend-keyed: uct and ucp listeners never share a port.
     """
-    listener = _UCX_LISTENERS.get(
-        (conn.connection_id.cloud_id, conn.connection_id.dp_idx)
+    key = (
+        backend,
+        conn.connection_id.cloud_id,
+        conn.connection_id.dp_idx,
     )
+    listener = _UCX_LISTENERS.get(key)
     if listener is None:
-        listener = LwdUcxListener(addr, port)
-        _UCX_LISTENERS[(conn.connection_id.cloud_id, conn.connection_id.dp_idx)] = (
-            listener
-        )
+        listener = _ucx_backend.listener_class(backend)(addr, port)
+        _UCX_LISTENERS[key] = listener
     return listener
 
 
@@ -516,6 +521,7 @@ def lwd_init_host_channels() -> None:
         down_block_mb=down_block_mb,
         qos=qos,
         sidecar=_sidecar,
+        backend=getattr(_host_plane(), "backend", "uct"),
     )
     data_ports = [_require_data_port(conn) for conn in endpoint_conns]
     for conn, data_port in zip(endpoint_conns, data_ports, strict=True):
@@ -528,7 +534,7 @@ def lwd_init_host_channels() -> None:
         # the ctl socket); the engine-side channels ATTACH there instead,
         # so no engine-side listener may be built (old-branch semantics).
         listener = (
-            _ensure_cloud_listener(conn, conn.cloud.addr, data_port)
+            _ensure_cloud_listener(conn, conn.cloud.addr, data_port, plan.backend)
             if role == "cloud" and not _sidecar
             else None
         )
@@ -641,6 +647,7 @@ def _build_connection_ios(
                     ),
                     listener=listener,
                     transport_mode="daemon" if plan.sidecar else "embedded",
+                    transport_backend=plan.backend,
                     traffic_class=plan.qos.traffic_class,
                     sl=plan.qos.sl,
                     submit_wait_ready_s=LWD_SUBMIT_WAIT_READY_S,
@@ -715,8 +722,16 @@ def lwd_add_runtime_connection(conn: LwdDPConnection) -> bool:
         return True  # Already built (an idempotent replay).
     listener: LwdUcxListener | None = None
     if plan.role == "cloud" and not plan.sidecar:
+        # Same backend-keyed entry _ensure_cloud_listener wrote at init:
+        # the runtime pair must land on the DP's already-bound socket, not
+        # a fresh bind (the (cloud_id, dp_idx) 2-tuple of the pre-uct/ucp
+        # split never matches and would refuse every scale-out link).
         listener = _UCX_LISTENERS.get(
-            (conn.connection_id.cloud_id, conn.connection_id.dp_idx)
+            (
+                plan.backend,
+                conn.connection_id.cloud_id,
+                conn.connection_id.dp_idx,
+            )
         )
         if listener is None:
             logger.error(

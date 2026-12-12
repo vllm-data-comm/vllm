@@ -341,6 +341,7 @@ steps:
   device: cpu-small
   commands:
     - pip install -v -e ../vllm-ascend --no-build-isolation --no-deps
+    - python3 v1/lwd_comm/test_uct_discovery_walk.py
     - >-
       pytest -v -s
       v1/lwd_comm/test_ucx_shm.py
