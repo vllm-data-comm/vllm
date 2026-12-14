@@ -28,9 +28,6 @@ from vllm.config.lwd.topology import LwdDPConnection
 from vllm.lwd_logger import lwd_logger
 from vllm.utils.network_utils import make_zmq_path
 from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType
-from vllm.v1.lwd_control.control_edge_scheduler.lwd_coord_client import (
-    LwdCoordClient,
-)
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_executor_proxy import (
     LwdEdgeExecutorProxy,
 )
@@ -59,7 +56,6 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdEdgeControlPlane,
     LwdPeerNotRegisteredError,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_control_plane_factory import lwd_ctrl_tos
 from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
     notify_data_plane_added,
 )
@@ -184,7 +180,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # wait below is exactly that arrival), and the params handler
         # adopts into these — same reason the liveness accounts live here.
         self._lwd_clouds: dict[LwdConnectionId, LwdPeer] = {}
-        self._lwd_coord_clients: dict[LwdConnectionId, LwdCoordClient] = {}
         plane = self._lwd_start_control_plane()
         assert isinstance(plane, LwdEdgeControlPlane)
         handshake_timeout_s = plane.spec.config.handshake_timeout_s
@@ -446,12 +441,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         control = getattr(self, "_lwd_prefix_control", None)
         if control is not None:
             control.shutdown()
-        # Reached after a failed assembly too, before the clients exist.
         self._lwd_probe_manager.close()
-        # Snapshot: a late adoption on the IO thread can add a client
-        # while shutdown iterates.
-        for client in tuple(getattr(self, "_lwd_coord_clients", {}).values()):
-            client.shutdown()
         super().shutdown()
 
     def _lwd_decode(self, payload: bytes) -> tuple[LwdMessage, LwdExtra]:
@@ -524,9 +514,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self, connection: LwdConnectionId, peer: LwdPeer, params: LwdCloudParamsNotify
     ) -> None:
         """Register one accepted cloud with the runtime engine state:
-        validated scheduling limits, the probe coordinator client when the
-        cloud runs one, prefix hash sizes, the sendable peer, and a
-        liveness account seed.
+        validated scheduling limits, prefix hash sizes, the sendable peer,
+        and a liveness account seed.
 
         Init adopts the accepted subset this way; a cloud that starts
         later is adopted on the control-plane IO thread when its
@@ -536,11 +525,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_check_cloud_params(connection, params)
         self._lwd_clouds[connection] = peer
         self._lwd_heartbeat.note_adopted(connection)
-        if params.dp_coordinator_addr:
-            tos = lwd_ctrl_tos(self.lwd_config)
-            self._lwd_coord_clients[connection] = LwdCoordClient(
-                connection.dp_idx, params.dp_coordinator_addr, tos
-            )
         if params.prefix_hash_block_size > 0:
             self._lwd_probe_manager._hash_sizes[
                 (connection.cloud_id, connection.dp_idx)
@@ -710,9 +694,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 self.scheduler.lwd_edge_cancel_admission(request.request_id)
                 self.aborts_queue.put_nowait([request.request_id])
                 return
-            client = self._lwd_coord_clients.get(dp_idx)
-            if client is not None:
-                client.send_first_req()
             self._lwd_notify_request(dp_idx, request)
             self._lwd_probe_manager.mark_admitted(
                 request.request_id, getattr(request, "lwd_prefix_nonce", 0)
