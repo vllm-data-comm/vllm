@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
@@ -20,13 +21,18 @@ from vllm.config import (
     set_current_vllm_config,
 )
 from vllm.config.lwd import LwdConfig, LwdTopology
+from vllm.distributed import (
+    destroy_distributed_environment,
+    destroy_model_parallel,
+    ensure_model_parallel_initialized,
+    init_distributed_environment,
+)
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     UnquantizedEmbeddingMethod,
 )
 from vllm.model_executor.models.lwd.lwd_edge_model import LwdEdgeModel
 from vllm.model_executor.models.lwd.lwd_edge_model_loader import LwdEdgeModelLoader
-from vllm.v1.utils import CpuGpuBuffer
-from vllm.v1.worker.lwd_edge.lwd_edge_gpu_model_runner import LwdEdgeGPUModelRunner
+from vllm.v1.worker.gpu.lwd.edge_model_runner import LwdEdgeGPUModelRunnerV2
 from vllm.v1.worker.lwd_edge.lwd_edge_worker import LwdEdgeWorker
 
 pytestmark = pytest.mark.skip_global_cleanup
@@ -43,12 +49,23 @@ class _LinearHead(torch.nn.Linear):
         self.tp_size = 1
 
 
-class _UnpinnedCpuGpuBuffer(CpuGpuBuffer):
-    def __init__(self, *size: int | torch.SymInt, **kwargs: object) -> None:
-        super().__init__(*size, pin_memory=False, **kwargs)
+@pytest.fixture
+def single_rank(tmp_path: Path) -> Iterator[None]:
+    with set_current_vllm_config(VllmConfig(device_config=DeviceConfig(device="cpu"))):
+        init_distributed_environment(
+            world_size=1,
+            rank=0,
+            distributed_init_method=f"file://{tmp_path / 'store'}",
+            local_rank=-1,
+            backend="gloo",
+        )
+        ensure_model_parallel_initialized(1, 1)
+        yield
+        destroy_model_parallel()
+        destroy_distributed_environment()
 
 
-def _runner(tmp_path: Path) -> LwdEdgeGPUModelRunner:
+def _runner(tmp_path: Path) -> LwdEdgeGPUModelRunnerV2:
     hf_config = _Qwen3Config(
         architectures=["Qwen3ForCausalLM"],
         hidden_size=4,
@@ -68,20 +85,8 @@ def _runner(tmp_path: Path) -> LwdEdgeGPUModelRunner:
             async_scheduling=False,
         ),
     )
-    with (
-        patch("vllm.utils.torch_utils.is_pin_memory_available", return_value=False),
-        patch("vllm.v1.worker.gpu_model_runner.PIN_MEMORY", False),
-        patch("vllm.v1.worker.gpu_input_batch.PIN_MEMORY", False),
-        patch(
-            "vllm.v1.worker.gpu_model_runner.CpuGpuBuffer",
-            _UnpinnedCpuGpuBuffer,
-        ),
-        patch(
-            "vllm.v1.utils.CpuGpuBuffer.copy_to_gpu",
-            lambda self, n=None: self.gpu,
-        ),
-    ):
-        return LwdEdgeGPUModelRunner(vllm_config, torch.device("cpu"))
+    with patch("torch.cuda.Stream", lambda device=None: torch.Stream(device="cpu")):
+        return LwdEdgeGPUModelRunnerV2(vllm_config, torch.device("cpu"))
 
 
 def _load_tiny_model(
@@ -99,8 +104,9 @@ def _load_tiny_model(
 
 
 @pytest.mark.parametrize("load_dummy_weights", [False, True])
-def test_v1_load_model_uses_edge_loader_and_dummy_contract(
+def test_v2_load_model_uses_edge_loader_and_dummy_contract(
     tmp_path: Path,
+    single_rank: None,
     monkeypatch: pytest.MonkeyPatch,
     load_dummy_weights: bool,
 ) -> None:
@@ -117,7 +123,7 @@ def test_v1_load_model_uses_edge_loader_and_dummy_contract(
     assert runner.load_config.load_format == ("dummy" if load_dummy_weights else "auto")
     assert runner.get_supported_tasks() == ("generate",)
     assert runner.get_kv_cache_spec() == {}
-    assert runner.runner_kind == "v1"
+    assert runner.runner_kind == "v2"
 
 
 def _edge_config() -> LwdConfig:
@@ -185,7 +191,9 @@ def test_cuda_auto_worker_selects_lwd_edge_only_for_edge_role(
     )
 
 
-def test_worker_reports_actual_v1_runner_kind(tmp_path: Path) -> None:
+def test_worker_reports_actual_v2_runner_kind(
+    tmp_path: Path, single_rank: None
+) -> None:
     runner = _runner(tmp_path)
     with patch("vllm.v1.worker.gpu_worker.HAS_TRITON", True):
         worker = LwdEdgeWorker(
@@ -196,4 +204,4 @@ def test_worker_reports_actual_v1_runner_kind(tmp_path: Path) -> None:
         )
     worker.model_runner = runner
 
-    assert worker.lwd_model_runner_kind() == "v1"
+    assert worker.lwd_model_runner_kind() == "v2"

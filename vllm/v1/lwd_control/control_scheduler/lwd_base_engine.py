@@ -12,7 +12,7 @@ import threading
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 import zmq
@@ -305,15 +305,15 @@ class LwdBaseEngineCore(EngineCoreProc):
     def _lwd_start_control_plane(self) -> LwdControlPlane:
         """Start this DP rank's control plane; the calling (engine) thread
         owns its sender."""
-        runner_kind: LwdRunnerKind = (
-            "v2" if self.vllm_config.use_v2_model_runner else "v1"
-        )
         worker_kinds = set(self.model_executor.collective_rpc("lwd_model_runner_kind"))
-        if worker_kinds != {runner_kind}:
+        if len(worker_kinds) != 1:
             raise RuntimeError(
-                f"[LWD] model runner mismatch: engine={runner_kind}, "
-                f"workers={sorted(worker_kinds)}"
+                f"[LWD] model runner mismatch: workers={sorted(worker_kinds)}"
             )
+        worker_kind = next(iter(worker_kinds))
+        if worker_kind not in ("v1", "v2"):
+            raise RuntimeError(f"[LWD] unsupported model runner kind: {worker_kind}")
+        runner_kind = cast(LwdRunnerKind, worker_kind)
         dp_rank = self.vllm_config.parallel_config.data_parallel_index
         plane = lwd_create_control_plane(
             self.lwd_config, dp_rank, self._lwd_dp_size, runner_kind=runner_kind

@@ -149,7 +149,6 @@ def test_zero_row_unembed_skips_transport_and_lm_head(
     output = runner.execute_lwd_unembed(-1, batch)
 
     assert output.req_ids == ["request-a"]
-    assert output.req_id_to_index == {"request-a": 0}
     assert output.sampled_token_ids == [[]]
     assert not event.ready
 

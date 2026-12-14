@@ -245,7 +245,6 @@ class LwdEdgeExecutionMixin:
             watermarks = {connection: self._lwd_up_send_watermarks.get(connection, -1)}
         return ModelRunnerOutput(
             req_ids=[],
-            req_id_to_index={},
             sampled_token_ids=[],
             lwd_up_send_watermarks=watermarks,
         )
@@ -437,9 +436,6 @@ class LwdEdgeExecutionMixin:
             # transport receive, including HCCL's isend/irecv pairing.
             output = self._lwd_watermarked_output()
             output.req_ids = list(batch_meta.req_ids)
-            output.req_id_to_index = {
-                req_id: index for index, req_id in enumerate(batch_meta.req_ids)
-            }
             output.sampled_token_ids = (
                 [list(token_ids) for token_ids in batch_meta.token_ids]
                 if batch_meta.token_ids
@@ -537,8 +533,5 @@ class LwdEdgeExecutionMixin:
         )
         output = self._lwd_watermarked_output()
         output.req_ids = batch_meta.req_ids
-        output.req_id_to_index = {
-            req_id: index for index, req_id in enumerate(batch_meta.req_ids)
-        }
         output.sampled_token_ids = sampled_token_ids
         return output

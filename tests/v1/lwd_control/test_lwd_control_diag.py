@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+
 """LwdControlDiag 测试:开关语义、旁路载荷提取、spec 观测累计。"""
 
 from __future__ import annotations
@@ -51,15 +54,15 @@ def test_disable_down_rows_pads_finished():
 
 
 def test_spec_observation_accumulates_native_formula():
-    """spec 观测按原生口径累计:draft += len(spec_ids),
+    """Spec 观测按原生口径累计:draft += len(spec_ids),
     accepted += len(generated) - 1;未知/已终结请求跳过。"""
     diag = LwdControlDiag()
     scheduler_output = SimpleNamespace(
         scheduled_spec_decode_tokens={"a": [1, 2, 3], "gone": [9], "fin": [9]}
     )
     model_output = SimpleNamespace(
+        req_ids=["a"],
         sampled_token_ids=[[0, 4, 5, 6]],
-        req_id_to_index={"a": 0},
     )
     requests = {
         "a": SimpleNamespace(is_finished=lambda: False),

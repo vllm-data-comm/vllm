@@ -31,11 +31,7 @@ from vllm.model_executor.models.lwd.lwd_edge_model import LwdEdgeModel
 from vllm.model_executor.models.lwd.lwd_edge_model_loader import LwdEdgeModelLoader
 from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheTensor
 from vllm.v1.worker.gpu.lwd.edge_model_runner import LwdEdgeGPUModelRunnerV2
-from vllm.v1.worker.lwd_edge.lwd_edge_gpu_model_runner import LwdEdgeGPUModelRunner
-from vllm.v1.worker.lwd_edge.lwd_edge_worker import (
-    LwdEdgeWorker,
-    _resolve_lwd_edge_model_runner_cls,
-)
+from vllm.v1.worker.lwd_edge.lwd_edge_worker import LwdEdgeWorker
 
 pytestmark = pytest.mark.skip_global_cleanup
 
@@ -156,14 +152,22 @@ def test_v2_accepts_empty_kv_and_rejects_allocated_tensors(
         runner.initialize_kv_cache(nonempty, is_profiling=True)
 
 
-def test_worker_selects_matching_native_runner_version() -> None:
-    v1_cls = _resolve_lwd_edge_model_runner_cls(False)
-    v2_cls = _resolve_lwd_edge_model_runner_cls(True)
+def test_worker_selects_v2_runner(tmp_path: Path, single_rank: None) -> None:
+    with (
+        patch("vllm.v1.worker.gpu_worker.HAS_TRITON", True),
+        patch("torch.cuda.Stream", lambda device=None: torch.Stream(device="cpu")),
+    ):
+        worker = LwdEdgeWorker(
+            _vllm_config(tmp_path),
+            local_rank=0,
+            rank=0,
+            distributed_init_method="file:///unused",
+        )
+        worker.device = torch.device("cpu")
+        runner = worker._make_model_runner()
 
-    assert v1_cls is LwdEdgeGPUModelRunner
-    assert v1_cls.runner_kind == "v1"
-    assert v2_cls is LwdEdgeGPUModelRunnerV2
-    assert v2_cls.runner_kind == "v2"
+    assert isinstance(runner, LwdEdgeGPUModelRunnerV2)
+    assert runner.runner_kind == "v2"
 
 
 def test_worker_reports_actual_v2_runner_kind(

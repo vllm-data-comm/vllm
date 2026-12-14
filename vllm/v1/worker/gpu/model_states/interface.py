@@ -245,8 +245,8 @@ class ModelState(ABC):
         raise NotImplementedError
 
     def compute_sample_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """Compute sample logits and let the state capture the exact rows used."""
-        logits = self.model.compute_logits(hidden_states)
+        """Project sampled hidden states and capture the exact sampler rows."""
+        logits = cast(Any, self.model).compute_logits(hidden_states)
         self.capture_sample_logits(logits)
         return logits
 
@@ -262,10 +262,6 @@ class ModelState(ABC):
         ``(sampler, rejection_sampler | None)`` to override.
         """
         return None
-
-    def compute_sample_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """Project the sampled hidden states to the logits fed to the sampler."""
-        return cast(Any, self.model).compute_logits(hidden_states)
 
     def dummy_sampler_run(self, sampler: Any, hidden_states: torch.Tensor) -> bool:
         """Run a model-specific sampler profiling pass.

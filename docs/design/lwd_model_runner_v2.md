@@ -7,13 +7,13 @@
 
 ## 1. 目标与范围
 
-LWD 在同一发布物中按既有 `VLLM_USE_V2_MODEL_RUNNER` / `use_v2_model_runner()` 决议选择 V1 或 V2。边端负责 embedding 与采样结果回放，云端负责 decoder、采样和 rank 编码；V2 不改变这些业务语义。
+LWD 边端负责 embedding 与采样结果回放，云端负责 decoder、采样和 rank 编码；V2 不改变这些业务语义。原迁移基线允许按 `VLLM_USE_V2_MODEL_RUNNER` 选择 V1/V2；同步上游 34b780fe 后原生 GPU V1 及其开关被删除，GPU 边端固定使用 V2，engine 改为采用全部 worker 实际上报的唯一 runner_kind。
 
 本期目标：
 
 - 新增 MRV2 的公共实现直接放在 vllm，避免以后再次上移；Ascend 只保留模型状态、TP/HCCL、hash 和 worker 接线。
 - 保留新主线已有的多边多云、完整 `LwdConnectionId`、UCX/host staging、prefix refill、preemption rewind/skip 和原生 waiting queue，不回退为单边单云实现。
-- V1 可继续运行；V2 不静默降级，engine、worker 和边云握手的版本必须一致。
+- wire 协议保留 V1 缺省兼容；原生 GPU V1 不再可用，配套 NPU runner 的版本由配套仓决定。V2 不静默降级，engine、worker 和边云握手的版本必须一致。
 - UP/DOWN 帧格式、连接内 seqno、arrival/W1/W2、host 生命周期和 DOWN rank-replay 协议保持不变。
 - eager、PIECEWISE、FULL 使用同一套固定缓冲与输入语义；启动成功不等于图模式验证通过。
 
@@ -75,7 +75,7 @@ flowchart TD
 ### 4.1 三层一致性
 
 1. V1/V2 runner 声明实际 `runner_kind`，worker RPC 返回该值。
-2. engine 启动控制面前收集全部 rank 的 runner 类型，要求唯一且与本地 V2 决议一致。
+2. engine 启动控制面前收集全部 rank 的 runner 类型，要求唯一且属于受支持取值，并直接采用该实际版本；不再读取已删除的全局 V2 开关。
 3. `LwdLinkHello` / `LwdLinkAccept` 携带带默认值的 `runner_kind`，双边拒绝不匹配。缺省按 V1 解读，兼容旧 V1；V2 不一致 fail-closed。
 
 该字段只影响运行架构协商，不改变 UP/DOWN 数据格式。
@@ -84,13 +84,13 @@ flowchart TD
 
 V2 在加载前拒绝非标准 MTP、DSpark adaptive verification、batch-sharded sampling、PCP/DCP>1 和 DBO。模型专用 state 先参与原生类型解析，再应用对应 LWD override；当前已组合通用 dense、通用 Mamba hybrid 和 DSV4.1 Engram state，未适配的专用 state 不因 LWD 被静默替换。
 
-开启方式沿用现有 MRV2 开关，不新增 LWD 环境变量。运行时必须保证 engine 与所有 worker 使用同一套代码和同一开关。
+GPU 边端不再提供 V1/V2 开关，固定构造 V2；配套 NPU runner 是否保留版本选择由配套仓决定，不新增 LWD 环境变量。运行时必须保证 engine 与所有 worker 使用相互兼容的代码，worker 之间的 runner_kind 必须一致。
 
 ## 5. Worker 与模型状态
 
 ### 5.1 云端
 
-`LwdCloudWorker.init_device()` 在父类初始化前设置 `enable_prompt_embeds=True`，随后按缓存的 V2 决议构造 runner。数据面仍由 `LwdWorkerBase._init_lwd_data_plane()` 初始化，early recv、host stager 和 `_lwd_up_src_ranks` 使用新主线实现；V2 不恢复旧 HCCL 专用初始化路径。
+`LwdCloudWorker.init_device()` 在父类初始化前设置 `enable_prompt_embeds=True`，随后按配套仓的 runner 决议构造实现并实际上报 runner_kind。数据面仍由 `LwdWorkerBase._init_lwd_data_plane()` 初始化，early recv、host stager 和 `_lwd_up_src_ranks` 使用新主线实现；V2 不恢复旧 HCCL 专用初始化路径。
 
 `LwdCloudModelStateMixin`：
 
@@ -113,7 +113,7 @@ V2 在加载前拒绝非标准 MTP、DSpark adaptive verification、batch-sharde
 
 - `LwdEdgeExecutionMixin` 共享 embed/unembed、MM cache、Hash 表、UP inflight/watermark 和空 KV 初始化；
 - `LwdEdgeModelRunnerV2` 只继承该 mixin 与原生 `NPUModelRunner`，不继承 V1 runner，避免只读 property 和 V1 初始化经 MRO 混入；
-- V1/V2 分别走自己的原生构造与加载链，再调用同一个执行状态初始化；模型和 Hash 表均只加载一次；
+- GPU 边端固定走 V2 原生构造与加载链，再调用同一个执行状态初始化；配套 NPU 若保留其他 runner，也必须复用同一执行状态，模型和 Hash 表均只加载一次；
 - UP/DOWN request 使用 `connection_from(batch_meta)` 取得完整连接，水位线按连接独立推进；
 - `get_kv_cache_spec()` 返回空，非空 KV 配置 fail-fast。
 
@@ -206,8 +206,8 @@ DSpark 直接使用原生 `AscendDSparkSpeculator`，anchor、target hidden 和 
 
 ### 10.1 UT 清单（需人工审查）
 
-1. 版本：engine/worker 不一致、双向握手不匹配均拒绝；V1 默认兼容。
-2. 边端：V1/V2 选择、原生加载一次、空 KV、UP 水位线按完整连接隔离、MM refill。
+1. 版本：worker 多版本或非法版本均拒绝、双向握手不匹配均拒绝；wire 的 V1 缺省消息保持兼容。
+2. 边端：GPU 固定选择 V2、原生加载一次、空 KV、UP 水位线按完整连接隔离、MM refill。
 3. state：dense 与通用 Mamba hybrid 选择，模型专用 state 优先。
 4. UP：endpoint/non-endpoint、同 batch 两个连接、不同 source rank、lookahead 行不互相覆盖、缺失窗口失败。
 5. DOWN：plain/spec、有效请求过滤、rejected/unwritten tail、混合连接分别组包、TP-local endpoint。

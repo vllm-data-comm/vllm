@@ -159,7 +159,9 @@ class LwdControlDiag:
         if not spec_tokens:
             return
         sampled = model_runner_output.sampled_token_ids
-        req_id_to_index = model_runner_output.req_id_to_index
+        req_id_to_index = {
+            req_id: index for index, req_id in enumerate(model_runner_output.req_ids)
+        }
         for req_id, spec_ids in spec_tokens.items():
             if not spec_ids:
                 continue
