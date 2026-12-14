@@ -142,7 +142,7 @@ def has_heading(path: str, anchor: str) -> bool:
 
 def check_links(files: dict[str, str]) -> list[str]:
     errors = []
-    dirs = {str(parent) for p in files for parent in Path(p).parents}
+    dirs = {parent.as_posix() for p in files for parent in Path(p).parents}
     for path in files:
         in_skill = path.startswith(f"{SKILLS}/") and path.endswith(".md")
         if not in_skill and posixpath.basename(path) != "AGENTS.md":
@@ -152,7 +152,11 @@ def check_links(files: dict[str, str]) -> list[str]:
             if URL_SCHEME.match(link):
                 continue
             ref, _, anchor = link.partition("#")
-            dest = posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
+            dest = (
+                path
+                if not ref
+                else posixpath.normpath(posixpath.join(posixpath.dirname(path), ref))
+            )
             if dest not in files and dest not in dirs:
                 errors.append(f"{path}: link {link} does not exist")
             elif anchor and dest.endswith(".md") and not has_heading(dest, anchor):
