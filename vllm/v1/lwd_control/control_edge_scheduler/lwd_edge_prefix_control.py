@@ -91,7 +91,7 @@ class LwdEdgePrefixControl:
             and completion.activated
             and completion.result is not None
             and engine._lwd_prefix_enabled
-            and not request.skip_reading_prefix_cache
+            and request.prefix_cache_hit_limit != 0
             and coordination is not None
             and not coordination.placement_only
         )

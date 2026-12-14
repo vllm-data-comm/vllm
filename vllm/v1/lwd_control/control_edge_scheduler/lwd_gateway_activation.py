@@ -167,7 +167,7 @@ class LwdGatewayActivationManager:
         return bool(
             self._vllm_config.cache_config.enable_prefix_caching
             and not coordination.placement_only
-            and not request.skip_reading_prefix_cache
+            and request.prefix_cache_hit_limit != 0
         )
 
     def _resolve_connection(

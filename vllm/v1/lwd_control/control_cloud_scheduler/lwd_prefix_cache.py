@@ -45,14 +45,16 @@ class LwdPrefixReservations:
         """Reserve the negotiated hit and freeze its snapshot."""
         if request.request_id in self._reservations:
             raise ValueError(f"duplicate LWD prefix reservation: {request.request_id}")
-        if request.skip_reading_prefix_cache:
+        if request.prefix_cache_hit_limit == 0:
             groups: tuple[Sequence[KVCacheBlock], ...] = ()
             hit = 0
             shared_prefix_boundary = 0
         else:
             groups, hit, uncached = self.manager.coordinator.find_longest_cache_hit(
                 request.block_hashes,
-                max_cache_hit_length=max(0, request.num_prompt_tokens - 1),
+                max_cache_hit_length=request.get_max_cache_hit_length(
+                    max(0, request.num_prompt_tokens - 1)
+                ),
             )
             shared_prefix_boundary = hit + uncached if uncached else 0
         return self._touch_and_snapshot(

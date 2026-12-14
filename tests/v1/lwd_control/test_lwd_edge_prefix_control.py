@@ -170,6 +170,7 @@ def _refill_scheduler(send: Mock) -> LwdEdgeScheduler:
             client_index=9,
             num_prompt_tokens=10,
             prompt_token_ids=list(range(10)),
+            prefill_token_ids=list(range(10)),
             mm_features=["image"],
             lwd_prefix_nonce=7,
             is_finished=lambda: False,

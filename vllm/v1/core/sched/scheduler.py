@@ -2489,6 +2489,8 @@ class Scheduler(SchedulerInterface):
                 if (
                     not output_is_stale
                     and status_before_stop == RequestStatus.RUNNING
+                    # LWD publishes in its override with its prompt frontier.
+                    and not self.kv_cache_manager.lwd_prefix_caching
                     and (
                         has_output_placeholders
                         or self.num_spec_tokens > 0

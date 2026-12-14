@@ -99,7 +99,7 @@ class LwdBaseScheduler(AsyncScheduler):
         hidden, then reassembled into their original queues after the step
         (visible-set mechanism). Deferred bookkeeping is isolated as well.
 
-        waiting/kv-holding sources go through native admission
+        waiting/kv-holding/async-KV sources go through native admission
         (allocate/state transition/accounting all intact), running sources
         go through resume. Reassembly: still-scheduled requests are
         appended after the hidden running, non-preempted waiting requests
@@ -127,19 +127,23 @@ class LwdBaseScheduler(AsyncScheduler):
         from_running = [req for req in self.running if req in picked]
         from_waiting = [req for req in self.waiting if req in picked]
         from_kv_holding = [req for req in self.kv_holding_waiting if req in picked]
+        from_async_kv = [req for req in self.async_kv_waiting if req in picked]
         self.running = [req for req in self.running if req not in picked]
         self.waiting.remove_requests(from_waiting)
         self.kv_holding_waiting.remove_requests(from_kv_holding)
+        self.async_kv_waiting.remove_requests(from_async_kv)
         saved = (
             self.running,
             self.waiting,
             self.kv_holding_waiting,
             self.deferred_waiting,
+            self.async_kv_waiting,
         )
         # Put the visible set in place and schedule it alone
         self.running = from_running
         self.waiting = self._lwd_new_queue(from_waiting)
         self.kv_holding_waiting = self._lwd_new_queue(from_kv_holding)
+        self.async_kv_waiting = self._lwd_new_queue(from_async_kv)
         self.deferred_waiting = {req for req in saved[3] if req in picked}
         saved_cap = self.max_num_running_reqs
         hidden = len(saved[0]) if hidden_seats is None else hidden_seats
@@ -168,6 +172,7 @@ class LwdBaseScheduler(AsyncScheduler):
                 self.waiting,
                 self.kv_holding_waiting,
                 self.deferred_waiting,
+                self.async_kv_waiting,
             )
             preempted_req_ids = (
                 (out.preempted_req_ids or set()) if out is not None else set()
@@ -186,6 +191,7 @@ class LwdBaseScheduler(AsyncScheduler):
                 self.waiting,
                 self.kv_holding_waiting,
                 self.deferred_waiting,
+                self.async_kv_waiting,
             ) = saved
             self.running += post[0]
             self.waiting.extend(rest)
@@ -194,6 +200,7 @@ class LwdBaseScheduler(AsyncScheduler):
             for request in reversed(preempted):
                 self.waiting.prepend_request(request)
             self.kv_holding_waiting.prepend_requests(post[2])
+            self.async_kv_waiting.prepend_requests(post[4])
             self.deferred_waiting.update(post[3])
         return out
 

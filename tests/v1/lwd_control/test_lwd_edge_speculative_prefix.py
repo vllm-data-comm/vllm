@@ -40,7 +40,7 @@ def _request(**extra: object) -> SimpleNamespace:
     fields: dict[str, object] = {
         "request_id": "r",
         "num_prompt_tokens": PROMPT,
-        "skip_reading_prefix_cache": False,
+        "prefix_cache_hit_limit": None,
     }
     fields.update(extra)
     return SimpleNamespace(**fields)
@@ -129,7 +129,7 @@ def test_replay_tokens_move_the_speculative_start() -> None:
 
 def test_requests_that_skip_the_cache_never_speculate() -> None:
     engine, _, _, enqueue = _engine()
-    request = _request(skip_reading_prefix_cache=True)
+    request = _request(prefix_cache_hit_limit=0)
     engine._lwd_add_request_after_probe(request, _completion())
     assert not hasattr(request, "lwd_speculative_prefix")
     assert request.num_computed_tokens == 0

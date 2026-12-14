@@ -231,7 +231,7 @@ def test_engine_request_notify_uses_scheduler_full_mrope_bytes() -> None:
         block_hashes=[],
         sampling_params=sampling_params,
         structured_output_request=None,
-        skip_reading_prefix_cache=False,
+        prefix_cache_hit_limit=None,
     )
 
     engine._lwd_notify_request(DP0, request)

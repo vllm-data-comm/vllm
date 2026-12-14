@@ -331,6 +331,14 @@ class KVCacheManager:
                 num_new_computed_tokens,
                 shared_prefix_boundary,
             ) = reservations.snapshot(request)
+            lwd_hit_limit = min(
+                max_cache_hit_length, max(0, request.num_prompt_tokens - 1)
+            )
+            if num_new_computed_tokens > lwd_hit_limit:
+                raise RuntimeError(
+                    f"LWD prefix reservation for {request.request_id} exceeds "
+                    f"cache-hit limit: {num_new_computed_tokens} > {lwd_hit_limit}"
+                )
         else:
             computed_blocks, num_new_computed_tokens, num_uncached = (
                 self.coordinator.find_longest_cache_hit(
@@ -405,7 +413,7 @@ class KVCacheManager:
 
         """
         if self.lwd_prefix_caching:
-            return *self.get_computed_blocks(request), False
+            return *self.get_computed_blocks(request, max_cache_hit_length), False
 
         coordinator = self.coordinator
         if not (

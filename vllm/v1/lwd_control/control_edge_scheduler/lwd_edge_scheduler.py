@@ -1020,6 +1020,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                         block_ids=tuple(),
                         num_computed_tokens=chunk_start,
                         lora_request=None,
+                        prefill_token_ids=request.prefill_token_ids,
                         lwd_mrope_positions=self.lwd_mrope_positions(request_id),
                     )
                 ]

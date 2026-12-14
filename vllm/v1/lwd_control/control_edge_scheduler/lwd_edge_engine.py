@@ -785,7 +785,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             placement_only = (
                 (coordination is not None and coordination.placement_only)
                 or not self._lwd_prefix_enabled
-                or request.skip_reading_prefix_cache
+                or request.prefix_cache_hit_limit == 0
             )
             hit = 0 if placement_only else completion.result.hit_tokens
             hit = min(max(hit, 0), max(request.num_prompt_tokens - 1, 0))
@@ -1062,7 +1062,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             eos_token_id=sampling_params.eos_token_id,
             prefix_nonce=getattr(request, "lwd_prefix_nonce", 0),
             skip_reading_prefix_cache=(
-                request.skip_reading_prefix_cache
+                request.prefix_cache_hit_limit == 0
                 or (
                     self.lwd_config.coordination is not None
                     and self.lwd_config.coordination.placement_only

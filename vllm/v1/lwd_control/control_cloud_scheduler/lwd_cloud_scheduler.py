@@ -137,6 +137,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 self.running,
                 self.waiting,
                 self.kv_holding_waiting,
+                self.async_kv_waiting,
             )
         ]
 
@@ -215,14 +216,16 @@ class LwdCloudScheduler(LwdBaseScheduler):
             request.request_id, getattr(request, "lwd_resume_cap_tokens", 0)
         )
         groups: tuple[list[KVCacheBlock], ...]
-        if request.skip_reading_prefix_cache:
+        if request.prefix_cache_hit_limit == 0:
             groups, h_prime = (), 0
             shared_prefix_boundary = 0
         else:
             groups, h_prime, uncached = (
                 self.kv_cache_manager.coordinator.find_longest_cache_hit(
                     request.block_hashes,
-                    max_cache_hit_length=max(0, request.num_prompt_tokens - 1),
+                    max_cache_hit_length=request.get_max_cache_hit_length(
+                        max(0, request.num_prompt_tokens - 1)
+                    ),
                 )
             )
             shared_prefix_boundary = h_prime + uncached if uncached else 0
@@ -419,12 +422,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
     ) -> tuple[list[int], bool]:
         status_before_update = request.status
         new_token_ids, stopped = _NativeScheduler._update_request_with_output(
-            self, request, new_token_ids
+            self, request, new_token_ids, is_stale=is_stale
         )
-        if not is_stale:
-            request.num_output_placeholders -= len(new_token_ids)
-            assert request.num_output_placeholders >= 0
-        if status_before_update == RequestStatus.RUNNING:
+        if not is_stale and status_before_update == RequestStatus.RUNNING:
             self.kv_cache_manager.cache_blocks(request, self._lwd_cache_tokens(request))
         return new_token_ids, stopped
 

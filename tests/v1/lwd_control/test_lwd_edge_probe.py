@@ -67,7 +67,7 @@ def _request() -> SimpleNamespace:
     return SimpleNamespace(
         request_id="req",
         client_index=0,
-        skip_reading_prefix_cache=False,
+        prefix_cache_hit_limit=None,
         prompt_token_ids=list(range(16)),
         num_prompt_tokens=16,
         sampling_params=SimpleNamespace(max_tokens=32),

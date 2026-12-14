@@ -98,7 +98,10 @@ def _request(
         max_tokens=20,
         is_prefill_chunk=computed < prompt,
         block_hashes=[],
-        skip_reading_prefix_cache=skip,
+        prefix_cache_hit_limit=0 if skip else None,
+        get_max_cache_hit_length=lambda bound=None: (
+            0 if skip else min(prompt - 1, bound) if bound is not None else prompt - 1
+        ),
         lwd_resume_cap_tokens=floor,
         is_finished=lambda: False,
         lwd_window_cap=None,
@@ -112,6 +115,7 @@ def _visible_set_scheduler(
     scheduler.running = running
     scheduler.waiting = FCFSRequestQueue(waiting)
     scheduler.kv_holding_waiting = FCFSRequestQueue()
+    scheduler.async_kv_waiting = FCFSRequestQueue()
     scheduler.deferred_waiting = set()
     scheduler.requests = {r.request_id: r for r in running + waiting}
     scheduler.policy = SchedulingPolicy.FCFS
@@ -126,6 +130,7 @@ def _scheduler(request: _Request) -> LwdCloudScheduler:
     scheduler.running = [request]
     scheduler.waiting = []
     scheduler.kv_holding_waiting = []
+    scheduler.async_kv_waiting = []
     scheduler.deferred_waiting = set()
     scheduler.requests = {request.request_id: request}
     scheduler.lwd_recv_rows = {}
@@ -156,17 +161,20 @@ def test_decode_requests_include_all_native_waiting_queues() -> None:
     running = _request("running", computed=10)
     waiting = _request("waiting", computed=10)
     kv_holding = _request("kv-holding", computed=10)
+    async_kv = _request("async-kv", computed=10)
     scheduler = _scheduler(running)
     scheduler.waiting = [waiting]
     scheduler.kv_holding_waiting = [kv_holding]
+    scheduler.async_kv_waiting = [async_kv]
     scheduler.requests.update(
-        {request.request_id: request for request in (waiting, kv_holding)}
+        {request.request_id: request for request in (waiting, kv_holding, async_kv)}
     )
 
     assert scheduler._lwd_collect_decode_requests() == [
         "running",
         "waiting",
         "kv-holding",
+        "async-kv",
     ]
 
 
@@ -406,24 +414,32 @@ def test_visible_set_restores_native_deferred_and_kv_holding_queues(
     visible_deferred = _request("visible-deferred")
     hidden_kv = _request("hidden-kv")
     visible_kv = _request("visible-kv")
+    hidden_async = _request("hidden-async")
+    visible_async = _request("visible-async")
     scheduler = _visible_set_scheduler([], [hidden_waiting, visible_deferred])
     scheduler.kv_holding_waiting = FCFSRequestQueue([hidden_kv, visible_kv])
+    scheduler.async_kv_waiting = FCFSRequestQueue([hidden_async, visible_async])
     scheduler.deferred_waiting = {visible_deferred, hidden_kv, visible_kv}
     scheduler.requests.update(
-        {request.request_id: request for request in (hidden_kv, visible_kv)}
+        {
+            request.request_id: request
+            for request in (hidden_kv, visible_kv, hidden_async, visible_async)
+        }
     )
 
     def native_schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
         assert list(self.waiting) == [visible_deferred]
         assert list(self.kv_holding_waiting) == [visible_kv]
+        assert list(self.async_kv_waiting) == [visible_async]
         assert self.deferred_waiting == {visible_deferred, visible_kv}
         return SchedulerOutput.make_empty()
 
     monkeypatch.setattr(AsyncScheduler, "schedule", native_schedule)
-    scheduler._lwd_schedule(["visible-deferred", "visible-kv"])
+    scheduler._lwd_schedule(["visible-deferred", "visible-kv", "visible-async"])
 
     assert list(scheduler.waiting) == [visible_deferred, hidden_waiting]
     assert list(scheduler.kv_holding_waiting) == [visible_kv, hidden_kv]
+    assert list(scheduler.async_kv_waiting) == [visible_async, hidden_async]
     assert scheduler.deferred_waiting == {visible_deferred, hidden_kv, visible_kv}
 
 

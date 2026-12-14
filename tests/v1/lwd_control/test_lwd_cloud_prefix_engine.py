@@ -10,7 +10,6 @@ import torch
 
 from vllm.config.lwd import LwdConnectionId
 from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
-from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.engine import EngineCoreRequestType
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_engine import (
     LwdCloudEngineCoreMixin,
@@ -227,7 +226,7 @@ def test_request_build_adopts_wire_hashes_and_skip_reading() -> None:
     assert request.block_hashes == [b"h0", b"h1"]
     assert request.lwd_wire_hashes_adopted
     assert request.lwd_prefix_nonce == 7
-    assert request.skip_reading_prefix_cache
+    assert request.prefix_cache_hit_limit == 0
 
 
 @pytest.mark.parametrize("wire_hashes", [[], [b"h0"]])
@@ -349,7 +348,7 @@ def test_async_output_update_never_hashes_or_caches_output_blocks(
     manager.enable_caching = True
     manager.lwd_prefix_caching = True
     manager.coordinator = Mock()
-    scheduler = object.__new__(AsyncScheduler)
+    scheduler = object.__new__(LwdCloudScheduler)
     scheduler.max_model_len = 100
     scheduler.kv_cache_manager = manager
 
@@ -359,6 +358,7 @@ def test_async_output_update_never_hashes_or_caches_output_blocks(
 
     assert new_token_ids == output_token_ids
     assert not stopped
+    assert request.num_output_placeholders == 0
     assert request.block_hashes == wire_hashes
     engine.request_block_hasher.assert_not_called()
     manager.coordinator.cache_blocks.assert_called_once_with(request, prompt_tokens)

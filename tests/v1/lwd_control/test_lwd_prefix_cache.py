@@ -56,7 +56,10 @@ def _request(
         num_tokens=64,
         num_computed_tokens=computed,
         block_hashes=["a", "b"],
-        skip_reading_prefix_cache=skip,
+        prefix_cache_hit_limit=0 if skip else None,
+        get_max_cache_hit_length=lambda bound=None: (
+            0 if skip else min(63, bound) if bound is not None else 63
+        ),
     )
     if floor is not None:
         request.lwd_resume_cap_tokens = floor
@@ -172,6 +175,9 @@ def test_lwd_kv_and_connector_apis_return_frozen_triple() -> None:
 
     connector_result = manager.get_computed_blocks_for_connector(request)
     assert connector_result == (blocks, 16, 32, False)
+
+    with pytest.raises(RuntimeError, match="exceeds cache-hit limit"):
+        manager.get_computed_blocks_for_connector(request, max_cache_hit_length=8)
 
 
 def test_lwd_connector_missing_snapshot_fails_closed() -> None:
@@ -347,7 +353,10 @@ def test_readmission_clamp_uses_fine_grained_alignment(
         request_id="r",
         block_hashes=["a", "b"],
         num_prompt_tokens=6715,
-        skip_reading_prefix_cache=False,
+        prefix_cache_hit_limit=None,
+        get_max_cache_hit_length=lambda bound=None: (
+            min(6714, bound) if bound is not None else 6714
+        ),
         lwd_resume_cap_tokens=6656,
     )
 
