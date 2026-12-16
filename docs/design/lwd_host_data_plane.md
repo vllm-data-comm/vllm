@@ -17,7 +17,6 @@ The default LWD data plane (see [lwd_data_plane.md](lwd_data_plane.md)) runs ins
 
 ```yaml
 deployment:
-  mode: 0
   scene: lwd_cluster
   edges_num: 1
   clouds_num: 1

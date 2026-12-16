@@ -385,6 +385,25 @@ def test_processor_poll_budget_preserves_remaining_commands() -> None:
     assert event_queue.qsize() == 33
 
 
+def test_processor_routes_membership_commands_without_calling_prefix_probe() -> None:
+    pending_queue: queue.Queue[Any] = queue.Queue()
+    event_queue: queue.Queue[Any] = queue.Queue()
+    request = object()
+    pending_queue.put({"type": "prepare", "request": request})
+    commands = []
+    processor = LwdCloudControlProcessor(
+        pending_queue,
+        event_queue,
+        membership_handler=commands.append,
+    )
+    coordinator = Mock()
+
+    assert processor.poll(coordinator) == 1
+    assert commands == [{"type": "prepare", "request": request}]
+    coordinator.peek.assert_not_called()
+    assert event_queue.empty()
+
+
 def test_processor_custom_poll_budget_preserves_remaining_commands() -> None:
     pending_queue: queue.Queue[Any] = queue.Queue()
     event_queue: queue.Queue[Any] = queue.Queue()

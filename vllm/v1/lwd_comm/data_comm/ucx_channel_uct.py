@@ -639,15 +639,20 @@ class LwdUcxChannel:
         self._broken_event.set()
         with contextlib.suppress(queue.Full):
             self._q.put_nowait(None)
+        if self._srv_fd is not None:
+            with contextlib.suppress(Exception):
+                _sock.c_close(self._srv_fd)
+            self._srv_fd = None
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         for th in (self._sup_thread, self._acc_thread):
             if th is not None:
                 th.join(timeout=timeout)
-        if self._srv_fd is not None:
-            with contextlib.suppress(Exception):
-                _sock.c_close(self._srv_fd)
-            self._srv_fd = None
+        threads = (self._thread, self._sup_thread, self._acc_thread)
+        if any(th is not None and th.is_alive() for th in threads):
+            raise TimeoutError(
+                f"ucx channel {self._name} threads still running during close"
+            )
         while True:
             try:
                 link = self._linkq.get_nowait()
@@ -1779,6 +1784,11 @@ class LwdUcxListener:
         )
         _sock.c_bind(self._fd, host, self.port)
         _sock.c_listen(self._fd, 16)
+        logger.info(
+            "[LWD] data-plane listener bound addr=%s port=%d reason=dp-startup",
+            self._host,
+            self.port,
+        )
 
     def set_traffic_class(self, traffic_class: int | None) -> None:
         """Mark the handshake listener's TOS (accepted connections inherit
@@ -1891,6 +1901,12 @@ class LwdUcxListener:
     def close(self) -> None:
         self._stopped = True
         if self._fd is not None:
+            logger.info(
+                "[LWD] data-plane listener unbind addr=%s port=%d "
+                "reason=host-channels-shutdown",
+                self._host,
+                self.port,
+            )
             with contextlib.suppress(Exception):
                 _sock.c_close(self._fd)
             self._fd = None

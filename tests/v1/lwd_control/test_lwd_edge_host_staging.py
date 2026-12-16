@@ -196,6 +196,7 @@ def test_engine_sends_abort_to_original_dp(monkeypatch) -> None:
     )
     engine._lwd_probe_manager = SimpleNamespace(abort=lambda _: None)
     engine._lwd_probe_chains = {}
+    engine._lwd_rejection_reasons = {}
     sent = []
     engine._lwd_send_to_cloud = lambda dp_idx, msg: sent.append((dp_idx, msg))
     monkeypatch.setattr(LwdBaseEngineCore, "abort_requests", lambda *_: None)

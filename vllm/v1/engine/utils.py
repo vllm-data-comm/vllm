@@ -256,6 +256,7 @@ class CoreEngineProcManager:
         cloud_control_event_queue: Any | None = None,
     ):
         self._request_shutdown_timeout = vllm_config.shutdown_timeout
+        self.dynamic_membership_startup: Any | None = None
         # One service start, one run directory: stamp it before the engine cores
         # below are spawned, so they and their workers inherit the same stamp.
         init_lwd_run_stamp()
@@ -274,9 +275,10 @@ class CoreEngineProcManager:
                 start_lwd_cloud_control_server,
             )
 
-            cloud_control_command_queue, cloud_control_event_queue = (
-                start_lwd_cloud_control_server(vllm_config)
-            )
+            control_handle = start_lwd_cloud_control_server(vllm_config)
+            cloud_control_command_queue, cloud_control_event_queue = control_handle
+            if hasattr(control_handle, "startup"):
+                self.dynamic_membership_startup = control_handle.startup
         if cloud_control_command_queue is None:
             command_queues = None
         elif isinstance(cloud_control_command_queue, (list, tuple)):
@@ -1237,6 +1239,7 @@ class CoreEngineLaunch:
     # Frontend processes to watch during engine startup; may be assigned by
     # the caller before the startup barrier runs on context manager exit.
     watched_frontend_processes: Sequence[FrontendProcess] = ()
+    dynamic_membership_startup: Any | None = None
 
 
 @contextlib.contextmanager
@@ -1401,7 +1404,15 @@ def launch_core_engines(
             local_engine_manager = None
 
         launch = CoreEngineLaunch(
-            local_engine_manager, coordinator, addresses, tensor_queue
+            local_engine_manager,
+            coordinator,
+            addresses,
+            tensor_queue,
+            dynamic_membership_startup=(
+                local_engine_manager.dynamic_membership_startup
+                if local_engine_manager is not None
+                else None
+            ),
         )
         yield launch
         wait_for_engine_startup(
@@ -1584,3 +1595,9 @@ def wait_for_engine_startup(
             "local" if local else "remote",
             eng_index,
         )
+
+    if launch.dynamic_membership_startup is not None:
+        for engine in core_engines:
+            launch.dynamic_membership_startup.mark_dp_ready(
+                int.from_bytes(engine.identity, "little")
+            )

@@ -28,7 +28,6 @@ def _payload(instances: int) -> dict[str, Any]:
     cloud ports so modifications are easy to spot in rejection reasons."""
     return {
         "deployment": {
-            "mode": 0,
             "scene": "edge_share",
             "edges_num": instances,
             "clouds_num": instances,
@@ -236,7 +235,6 @@ def _shared_cloud_payload(edges: int) -> dict[str, Any]:
     required on every instance once more than one instance exists)."""
     return {
         "deployment": {
-            "mode": 0,
             "scene": "lwd_cluster",
             "edges_num": edges,
             "clouds_num": 1,

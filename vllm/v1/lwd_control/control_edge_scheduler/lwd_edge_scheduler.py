@@ -57,6 +57,7 @@ from vllm.v1.lwd_control.control_scheduler.lwd_base_scheduler import (
     LwdBaseScheduler,
     LwdReqPhase,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LWD_NOT_FINISHED,
     LwdC2eNotify,
@@ -99,7 +100,7 @@ def lwd_edge_scheduler_config(vllm_config: VllmConfig) -> VllmConfig:
 
 
 def _lwd_first_connection(
-    connections: tuple[LwdConnectionId, ...], edge_id: int
+    connections: tuple[LwdConnectionId, ...], edge_id: int | str
 ) -> int:
     """Index of the connection of the edge's staggered first DP."""
     pairs = tuple(
@@ -144,7 +145,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         # this edge connects to several clouds.
         lwd_config = self.vllm_config.lwd_config
         assert lwd_config is not None
-        self._lwd_instance_id = lwd_config.instance_id
+        self._lwd_instance_id = lwd_instance_identity(lwd_config, 0)
         self._lwd_edge_share = lwd_config.topology.deployment.scene == "edge_share"
         connections = tuple(sorted(c.connection_id for c in lwd_config.connections))
         self._lwd_connections = connections
@@ -163,7 +164,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         self._lwd_route: dict[str, LwdConnectionId] = {}
         """Request id -> full connection, pinned at admission."""
         self._lwd_last_engine = (
-            _lwd_first_connection(connections, lwd_config.instance_id) - 1
+            _lwd_first_connection(connections, self._lwd_instance_id) - 1
         )
         """Round-robin anchor shared by routing and engine picking; advanced
         only by the step that serves a connection, never by a liveness
@@ -244,6 +245,48 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         if connection_id in self._lwd_connections:
             return
         self._lwd_connections = tuple(sorted((*self._lwd_connections, connection_id)))
+        self._lwd_resize_seat_pool()
+
+    def lwd_begin_connection_release(
+        self, connection_id: LwdConnectionId
+    ) -> tuple[str, ...]:
+        self._lwd_connections = tuple(
+            candidate
+            for candidate in self._lwd_connections
+            if candidate != connection_id
+        )
+        self._lwd_resize_seat_pool()
+        return tuple(
+            sorted(
+                request_id
+                for request_id, route in self._lwd_route.items()
+                if route == connection_id
+            )
+        )
+
+    def lwd_connection_idle(self, connection_id: LwdConnectionId) -> bool:
+        account = self._lwd_accounts.get(connection_id)
+        if account is None:
+            return True
+        if connection_id in self._lwd_route.values() or account.pending_batches:
+            return False
+        if self._lwd_aborted_req_ids.get(connection_id):
+            return False
+        if any(route == connection_id for route, _ in self.unembed_notify_queue):
+            return False
+        return not any(
+            output.lwd_batch.batch_meta.connection_id == connection_id
+            for output in self._lwd_pending_refills
+        )
+
+    def lwd_finish_connection_release(self, connection_id: LwdConnectionId) -> None:
+        if not self.lwd_connection_idle(connection_id):
+            raise RuntimeError(f"[LWD] cannot remove active connection {connection_id}")
+        self._lwd_accounts.pop(connection_id, None)
+        self._lwd_aborted_req_ids.pop(connection_id, None)
+        self._lwd_announced_refills = {
+            key for key in self._lwd_announced_refills if key[0] != connection_id
+        }
 
     def _lwd_dp_of(self, request_id: str) -> LwdConnectionId:
         """Routed dp_idx of an active request; unrouted ids are a bug."""
@@ -254,7 +297,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         (a late result racing its own finish)."""
         return self._lwd_route.get(request_id)
 
-    def _lwd_edge_id_of(self, request: Request) -> int:
+    def _lwd_edge_id_of(self, request: Request) -> int | str:
         """Logical edge id owning the request. In edge_share the shared edge
         engine serves every logical frontend, whose identity is the attach
         client_index; a standalone edge process owns exactly its
@@ -296,7 +339,10 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         return best.connection_id
 
     def _lwd_route_request(
-        self, request_id: str, edge_id: int, preferred: LwdConnectionId | None = None
+        self,
+        request_id: str,
+        edge_id: int | str,
+        preferred: LwdConnectionId | None = None,
     ) -> LwdConnectionId:
         """Pick and pin the target connection for the requesting edge. Only
         connections originating at edge_id are candidates (the shared
@@ -337,7 +383,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             # scale-out diagnosis cue.
             lwd_logger.error(
                 "[LWD] preferred %s is not a routing candidate for "
-                "edge_id=%d (request %s): candidates=%s silent=%s; "
+                "edge_id=%s (request %s): candidates=%s silent=%s; "
                 "falling back to score/round-robin",
                 preferred,
                 edge_id,
@@ -364,7 +410,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         connection_id = best.connection_id
         self._lwd_route[request_id] = connection_id
         lwd_logger.info(
-            "[edge-route] req=%s edge=%d -> %s",
+            "[edge-route] req=%s edge=%s -> %s",
             request_id,
             edge_id,
             connection_id,
@@ -533,7 +579,10 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         consume send watermarks."""
         watermarks = getattr(model_runner_output, "lwd_up_send_watermarks", {})
         for connection_id, watermark in watermarks.items():
-            self._lwd_accounts[connection_id].note_send_watermark(watermark)
+            account = self._lwd_accounts.get(connection_id)
+            if account is None:
+                continue
+            account.note_send_watermark(watermark)
             self._lwd_announced_refills = {
                 key
                 for key in getattr(self, "_lwd_announced_refills", set())

@@ -57,7 +57,6 @@ def minimal_edge_share_payload() -> dict:
     machinery with a single instance and grow by extending the plan."""
     return {
         "deployment": {
-            "mode": 0,
             "scene": "edge_share",
             "edges_num": 1,
             "clouds_num": 1,
@@ -164,7 +163,7 @@ def test_invalid_topology_fails_before_runtime(fault: str, match: str) -> None:
 @pytest.mark.parametrize(
     "path,value",
     [
-        (("deployment", "mode"), False),
+        (("deployment", "edges_num"), False),
         (("deployment", "hccl_world_size"), "10"),
         (("feature_ctrl", "scramble", "enable"), "false"),
         (("edges", 0, "dp", 0, "dp_idx"), True),
@@ -579,7 +578,7 @@ def test_single_connection_keeps_coordination_optional() -> None:
 @pytest.mark.parametrize(
     "links,match",
     [
-        ([], "at least 1"),
+        ([], "full-mesh"),
         (
             [{"edge": 0, "cloud": 0}, {"edge": 0, "cloud": 0}],
             "duplicate instance link",
