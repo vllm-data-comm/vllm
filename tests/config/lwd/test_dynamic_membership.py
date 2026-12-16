@@ -132,6 +132,20 @@ def test_dynamic_edge_discovers_cloud_instead_of_copying_dp_inventory() -> None:
     assert topology.discovery.remove_missing_after_s == 60.0
 
 
+@pytest.mark.parametrize("role", ["edge", "cloud"])
+def test_dynamic_edge_share_loads_only_the_local_instance(role: str) -> None:
+    raw = local_payload(role)
+    raw["deployment"]["scene"] = "edge_share"
+
+    topology = LwdTopology.from_dict(raw)
+    config = LwdConfig.from_topology("node.yaml", role, 0, topology)
+
+    assert config.instance.name == f"{role}-a"
+    assert config.connections == ()
+    assert not config.api.requested
+    assert topology.edges == topology.clouds == ()
+
+
 @pytest.mark.parametrize("field", ["edges", "clouds", "instance_links"])
 def test_dynamic_config_rejects_full_inventory_instead_of_overwriting_it(
     field: str,

@@ -1056,8 +1056,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _lwd_gate_reason(self, request: Request) -> str | None:
         """Admission gate: None admits, a reason rejects. The request's
         source edge comes from the SCHEDULER's routing identity
-        (``_lwd_edge_id_of``: edge_share -> the attach client_index,
-        standalone -> the engine's instance_id) — the same source the
+        (``_lwd_edge_id_of``: static edge_share -> the attach client_index,
+        standalone or dynamic edge -> the engine's instance identity) — the
+        same source the
         router uses, never the request id string (the ``e<id>-`` prefix
         exists only on the CLOUD side, after ``wrap_req_id``; edge-side
         ids are bare and an unparsable one defaulted to edge 0, which

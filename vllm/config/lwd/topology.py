@@ -219,13 +219,14 @@ class LwdDeployment:
                 f"setting and must not be configured for scene={self.scene!r}"
             )
         if self.dynamic_membership and (
-            self.scene != "lwd_cluster"
+            self.scene not in ("lwd_cluster", "edge_share")
             or self.data_plane_comm != "host"
             or self.data_plane_host is None
             or self.data_plane_host.deployment != "in_process"
         ):
             raise ValueError(
-                "[LWD] dynamic_membership requires lwd_cluster host in_process"
+                "[LWD] dynamic_membership requires host in_process "
+                "with scene=lwd_cluster or edge_share"
             )
         if not self.dynamic_membership and (self.edges_num < 1 or self.clouds_num < 1):
             raise ValueError("[LWD] static deployment instance counts must be positive")
@@ -662,11 +663,10 @@ class LwdTopology:
     def engine_primary(self, role: str, identity: int) -> int:
         """Instance that hosts the engine serving this one.
 
-        A shared edge engine exists only in ``edge_share``: every logical edge
-        is a frontend of the one engine whose primary is edge 0. In every
-        other scene each instance owns its own independent engine; the
-        ``api`` block only names the frontend registration endpoint and never
-        changes which engine serves an instance.
+        A shared edge engine exists only in static ``edge_share``: every logical edge
+        is a frontend of the one engine whose primary is edge 0. Dynamic
+        edge_share and every other scene use independent engines; static
+        ``api`` blocks name frontend endpoints without changing engine ownership.
         """
         if role == "edge" and self.deployment.scene == "edge_share":
             return 0
@@ -1042,9 +1042,9 @@ class LwdTopology:
                 )
 
     def _validate_api(self) -> None:
-        """Frontend attach endpoints declared in ``edges[].api``.
+        """Validate static frontend attach endpoints declared in ``edges[].api``.
 
-        A shared edge engine exists only in ``edge_share``, so ``rpc_port``
+        A shared edge engine exists only in static ``edge_share``, so ``rpc_port``
         and ``attach`` are rejected outright in every other scene on both
         data planes. Within ``edge_share`` the block is edge-only, has exactly
         one field, one owner per endpoint, and every ``attach`` must resolve
