@@ -286,8 +286,6 @@ class ServerRole:
         # Parked aborts already warned about for exceeding
         # _CANCEL_DRAIN_TIMEOUT_S.
         self._slow_aborts: set[tuple[str, int]] = set()
-        # PollResult.peer_fault, once reported; no new WRITE after that.
-        self.peer_fault: str | None = None
 
     # ------------------------------------------------------------------
     # State helpers
@@ -407,14 +405,11 @@ class ServerRole:
             self._finalize_outbound(kv_request_id, round_seq, success=False)
             return
         if result.local_idxs:
-            # _submit_transfer owns the round from here: on a failed
-            # submission it finalizes the round itself, so the finishing
-            # check below must not finalize it a second time.
             self._submit_transfer(kv_request_id, result, req, round_seq)
-        elif req.finishing and req.inflight == 0:
-            # Prefiller-first mode: finish_request may have run before
-            # fetch arrived. If so, finalize once we know what was
-            # demanded — fully satisfied → success, else early-fail.
+        # Prefiller-first mode: finish_request may have run before
+        # fetch arrived. If so, finalize once we know what was
+        # demanded — fully satisfied → success, else early-fail.
+        if req.finishing and req.inflight == 0:
             self._finalize_outbound(kv_request_id, round_seq)
 
     def on_abort_fetch(self, kv_request_id: str, round_seq: int = 0) -> None:
@@ -768,8 +763,6 @@ class ServerRole:
         # unscoped poll here would consume sibling sessions' completions and
         # report them as "unknown transfer_id", starving those sessions.
         poll_result = self._transport.poll(self._peer_id)
-        if poll_result.peer_fault is not None:
-            self.peer_fault = poll_result.peer_fault
 
         for tid in poll_result.done:
             xfer = self._inflight_pop(tid)
@@ -1171,12 +1164,8 @@ class ServerRole:
             len(result.local_idxs),
             len(result.remote_idxs),
         )
-        transfer_id = (
-            self._transport.write_blocks(
-                self._peer_id, result.local_idxs, result.remote_idxs
-            )
-            if self.peer_fault is None
-            else None
+        transfer_id = self._transport.write_blocks(
+            self._peer_id, result.local_idxs, result.remote_idxs
         )
         if transfer_id is not None:
             logger.debug(
