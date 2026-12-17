@@ -107,6 +107,43 @@ class LwdHeartbeatMonitor:
             self._adopted.add(connection)
             self._hello_last.setdefault(connection, time.monotonic())
 
+    def note_planned(self, connection: LwdConnectionId) -> None:
+        """Seed a PLANNED connection's activity account past the silence
+        threshold (partial startup: the plan contains members that never
+        launched). The next sweep — the idle driver queues one within one
+        IO tick — declares it silent, so routing and probes exclude a
+        cloud that never spoke exactly like one that died: the router's
+        silent exclusion and the health rotation only see accounts, and
+        without this seed a never-adopted connection stays a candidate
+        forever (a live incident: a 2e2c plan with one cloud absent sent
+        every other request to it). The extra second past the threshold
+        makes the very first view (the gate's live staleness) count it,
+        not only the first sweep. The late cloud's first real frame
+        publishes the recovery verdict and it joins the rotation on its
+        own (来一个收一个). Idempotent: real activity — a beat that
+        arrived mid-assembly — wins over the seeding."""
+        with self._lock:
+            if connection in self._hello_last or connection in self._business_last:
+                return
+            self._adopted.add(connection)
+            self._hello_last[connection] = time.monotonic() - self._silent_s - 1.0
+
+    def forget(self, connection: LwdConnectionId) -> None:
+        """Retire one connection's liveness accounts (a shrink verdict whose
+        role hook retired the member). The shrink gate already checked the
+        connection silent, and with the control-plane link gone no frame
+        can ever refresh it again — the accounts would only leak. Emits one
+        fresh verdict so every subscriber's cached set drops the
+        connection: the silence exclusion alone must not linger after the
+        id is gone (the health rotation fails open on an empty exclusion)."""
+        with self._lock:
+            self._hello_last.pop(connection, None)
+            self._business_last.pop(connection, None)
+            self._boot.pop(connection, None)
+            self._adopted.discard(connection)
+            self._silent.discard(connection)
+        self._emit()
+
     def note_activity(
         self,
         connection: LwdConnectionId,
@@ -188,15 +225,6 @@ class LwdHeartbeatMonitor:
                     f"no cloud activity {silent_for:.0f}s",
                 )
 
-    def forget(self, connection: LwdConnectionId) -> None:
-        with self._lock:
-            self._adopted.discard(connection)
-            self._hello_last.pop(connection, None)
-            self._business_last.pop(connection, None)
-            self._boot.pop(connection, None)
-            self._silent.discard(connection)
-        self._emit()
-
     # ------------------------------------------------------------------
     # Read-only query surface (the Protocol consumers depend on)
     # ------------------------------------------------------------------
@@ -221,6 +249,19 @@ class LwdHeartbeatMonitor:
     def is_alive(self, connection: LwdConnectionId, now: float | None = None) -> bool:
         """Whether one connection currently counts as alive."""
         return connection not in self.silent_routes(now)
+
+    def pending_silence(self, now: float | None = None) -> bool:
+        """Whether a sweep right now would declare something newly silent:
+        some tracked connection is past the threshold and not flagged yet.
+        The same live staleness view as ``silent_routes``, as one cheap
+        boolean the control-plane IO thread polls each tick to wake an
+        idle engine only at the moment a verdict is due."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            return any(
+                connection not in self._silent and now - last > self._silent_s
+                for connection, last in self._last_activity_locked().items()
+            )
 
     def silent_clouds(self) -> frozenset[int | str]:
         """Cloud-grained verdict for probe targeting."""

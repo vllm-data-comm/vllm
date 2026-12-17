@@ -16,6 +16,7 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_engine import (
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_probe import (
     LwdEdgeProbeManager,
     LwdProbeSubmission,
+    _InflightProbe,
 )
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_gateway_activation import (
     LwdGatewayActivationManager,
@@ -554,4 +555,36 @@ def test_gateway_silent_verdict_cached_until_recovered() -> None:
     assert manager.silent_clouds == frozenset()
     manager.set_silent_clouds(frozenset({0, 1}))
     assert manager.silent_clouds == frozenset({0, 1})
+    manager.close()
+
+
+def test_unregister_cancels_only_probes_touching_the_connection() -> None:
+    manager = LwdEdgeProbeManager(_config(False), lambda: None)
+    removed = LwdConnectionId(0, 0, 0)
+    survivor = LwdConnectionId(0, 0, 1)
+    request = _request()
+    future = Mock()
+    manager._inflight["req"] = _InflightProbe(
+        request,
+        1,
+        0,
+        (),
+        targets=frozenset({removed}),
+        future=future,
+    )
+    manager._inflight["other"] = _InflightProbe(
+        SimpleNamespace(request_id="other"),
+        2,
+        0,
+        (),
+        targets=frozenset({survivor}),
+    )
+    manager._done.put(("req", 1, "probe", ()))
+
+    affected = manager.unregister_connection(removed)
+
+    assert [request.request_id for request in affected] == ["req"]
+    future.cancel.assert_called_once_with()
+    assert list(manager._inflight) == ["other"]
+    assert manager.drain() == []
     manager.close()

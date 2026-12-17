@@ -15,7 +15,7 @@ from vllm.v1.lwd_observability import lwd_observability
 
 from .lwd_transfer_future import LwdTransferFuture
 from .lwd_transfer_queue import LwdBaseTransferQueue
-from .lwd_types import ConnectionId, LwdChannelType, LwdTransferRequest
+from .lwd_types import ConnectionId, LwdChannelType, LwdLinkError, LwdTransferRequest
 
 if TYPE_CHECKING:
     from vllm.config.lwd import LwdConfig
@@ -107,7 +107,7 @@ class LwdDataPlane:
                     pending.add(seqno)
                     lwd_observability.count(
                         connection_id,
-                        channel_type.name,
+                        "UP" if channel_type.name == "UP" else "DOWN",
                         "SEND_ABORTED" if op == "send" else "RECV_ABORTED",
                         seqno,
                     )
@@ -160,6 +160,25 @@ class LwdDataPlane:
         for queue in queues:
             queue.abort(error)
         logger.warning("[LWD] aborted data-plane connection %s: %r", connection, error)
+
+    def remove_connection(self, connection: ConnectionId) -> None:
+        """Retire a connection and permit a later incarnation to restart at zero.
+
+        Unlike abort_connection, this clears the failed verdict: scale-in is a
+        deliberate retirement, and a subsequent topology increment may rebuild
+        the same connection ID. Old futures fail now rather than blocking the
+        next generation's sequence numbers.
+        """
+        with self._lock:
+            keys = [key for key in self._queues if key[0] == connection]
+            queues = [self._queues.pop(key) for key in keys]
+            for key in list(self._pending_skips):
+                if key[0] == connection:
+                    self._pending_skips.pop(key, None)
+            self._failed_connections.discard(connection)
+        for queue in queues:
+            queue.abort(LwdLinkError(f"{connection} was removed from the plan"))
+        logger.info("[LWD] removed data-plane connection %s", connection)
 
     def shutdown(self, timeout: float | None = None) -> None:
         with self._lock:

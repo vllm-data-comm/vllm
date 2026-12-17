@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from .lwd_protocol import (
     LwdConnectionKey,
@@ -17,6 +17,14 @@ if TYPE_CHECKING:
     from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_engine import (
         LwdCloudEngineCoreMixin,
     )
+
+
+class _DynamicControlPlane(Protocol):
+    def allow_dynamic_edge(self, registration: Any) -> None: ...
+
+    def revoke_dynamic_edge(self, edge_name: str) -> None: ...
+
+    def stale_peers(self, timeout_s: float) -> tuple[Any, ...]: ...
 
 
 class LwdCloudEngineAdapter:
@@ -83,7 +91,8 @@ class LwdCloudEngineAdapter:
             LwdLinkRegistration,
         )
 
-        self._engine._lwd_control_plane.allow_dynamic_edge(
+        plane = cast(_DynamicControlPlane, self._engine._lwd_control_plane)
+        plane.allow_dynamic_edge(
             LwdLinkRegistration(
                 edge_name=request.edge_name,
                 edge_boot_id=request.edge_boot_id,
@@ -119,8 +128,8 @@ class LwdCloudEngineAdapter:
         return self._report("membership_timeout", request, dp_idx)
 
     def stale_peers(self, timeout_s: float) -> set[str]:
-        plane = self._engine._lwd_control_plane
-        return {peer.instance_id for peer in plane.stale_peers(timeout_s)}
+        plane = cast(_DynamicControlPlane, self._engine._lwd_control_plane)
+        return {str(peer.instance_id) for peer in plane.stale_peers(timeout_s)}
 
     def retire_requests(self, key: LwdConnectionKey) -> None:
         self._engine._lwd_retire_connection_requests(
@@ -191,6 +200,15 @@ class LwdCloudEngineAdapter:
             "lwd_remove_runtime_connection", args=(connection_id,)
         )
         self._require_one_worker("remove", connection_id, results, allow_absent=True)
+        if (
+            connection_id in self._engine._lwd_hint_mqs
+            or connection_id in self._engine._lwd_done_mqs
+        ):
+            from vllm_ascend.worker.lwd_cloud_model.lwd_pre_recv import (
+                forget_irecv_connection,
+            )
+
+            forget_irecv_connection(connection_id)
         for queues in (self._engine._lwd_hint_mqs, self._engine._lwd_done_mqs):
             mq = queues.pop(connection_id, None)
             if mq is not None:
@@ -211,4 +229,5 @@ class LwdCloudEngineAdapter:
         }
 
     def revoke_connection(self, key: LwdConnectionKey) -> None:
-        self._engine._lwd_control_plane.revoke_dynamic_edge(key.edge_name)
+        plane = cast(_DynamicControlPlane, self._engine._lwd_control_plane)
+        plane.revoke_dynamic_edge(key.edge_name)

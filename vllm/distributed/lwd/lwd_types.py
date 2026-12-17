@@ -66,8 +66,8 @@ class LwdTransferRequest:
     # for compatibility with the current vLLM batch metadata; new callers
     # should treat ``connection`` as the single routing identity.
     dp_idx: int = 0
-    edge_id: int = 0
-    cloud_id: int = 0
+    edge_id: int | str = 0
+    cloud_id: int | str = 0
     # send: payload tensor (snapshotted into a communication-owned buffer
     # at submit time).  recv: None.
     tensor: Any | None = None

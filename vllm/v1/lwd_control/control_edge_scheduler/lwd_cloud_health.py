@@ -82,12 +82,17 @@ class LwdCloudHealthTracker:
         cloud DP. Idempotent. The rotation is replaced by one atomic tuple
         swap, so a concurrent candidates() snapshot sees either the old or
         the new rotation, never a torn one."""
-        if target in self._failures:
+        if target in self._targets:
             return
         self._failures[target] = 0
         self._targets = lwd_rotate_targets(tuple(self._failures), self._edge_id)
 
     def remove_target(self, target: LwdCloudDpId) -> None:
+        """Kill-first scale-in: retire one cloud DP from the rotation —
+        the mirror of add_target, one atomic tuple swap. Its failure
+        counters and cooldown leave with it, so a re-added member starts
+        clean; the liveness exclusion drops the id too (a connection the
+        engine forgot must not fail-open back into the rotation)."""
         self._failures.pop(target, None)
         self._cooldown_until.pop(target, None)
         self._silent = self._silent - {target}
@@ -152,6 +157,8 @@ class LwdCloudHealthTracker:
         return target
 
     def record_success(self, target: LwdCloudDpId) -> None:
+        if target not in self._targets:
+            return
         self._failures[target] = 0
         self._cooldown_until.pop(target, None)
 
@@ -166,6 +173,8 @@ class LwdCloudHealthTracker:
         """Count one probe failure. Returns True when this failure put
         the cloud DP into cooldown (the caller's diagnostics cue)."""
         now = time.monotonic() if now is None else now
+        if target not in self._targets:
+            return False
         failures = self._failures.get(target, 0) + 1
         self._failures[target] = failures
         if failures >= threshold:

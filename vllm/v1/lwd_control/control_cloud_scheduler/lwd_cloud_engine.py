@@ -22,12 +22,19 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 import torch
 
-from vllm.config.lwd import LwdConnectionId, LwdTopologyIncrement
+from vllm.config.lwd import (
+    LwdConnectionId,
+    LwdTopology,
+    LwdTopologyDecrement,
+    LwdTopologyIncrement,
+    LwdTopologyUpdateRejected,
+    diff_topology,
+)
 from vllm.config.lwd.topology import LwdDP, LwdDPConnection
 from vllm.lwd_logger import lwd_logger
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
@@ -181,6 +188,12 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         self._lwd_hint_mqs = {
             connection: create_hint_mq(connection) for connection in connections
         }
+        # Runtime-added connections of the elastic increments, keyed by
+        # connection id (kill-first scale-in / baseline-advance companion):
+        # the retry set of the increment hook — a member stays here while
+        # any half of its join refused (data-plane build, MQ wiring) and is
+        # rebuilt on the next detected change.
+        self._lwd_runtime_connections: dict[LwdConnectionId, LwdDPConnection] = {}
         super().__init__(*args, lwd_dp_size=lwd_dp_size, **kwargs)
         # The cloud endpoint worker created its done-report MQ during
         # init_device; now that the executor is up, fetch its handle over
@@ -239,6 +252,13 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
         self._lwd_init_prefix_cache()
         self._lwd_edges: set[LwdPeer] = set()
+        self._lwd_retired_edges: set[LwdPeer] = set()
+        self._lwd_pending_decrement: LwdTopologyDecrement | None = None
+        self._lwd_pending_baseline: LwdTopology | None = None
+        self._lwd_pending_retirement_connections: dict[
+            LwdConnectionId, LwdDPConnection
+        ] = {}
+        self._lwd_pending_evictions: dict[int, threading.Event] = {}
         self._lwd_seen_connections: set[LwdConnectionId] = set()
         self._lwd_ledger = LwdCloudLedger(self.scheduler)
         self._lwd_engine_index = int(
@@ -424,6 +444,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_handle_peer_registered(self, peer: LwdPeer) -> None:
         """Engine thread: remember the edge and send it the scheduling
         limits before anything else."""
+        if peer in self._lwd_retired_edges:
+            return
         connection = self._lwd_connection_of(peer)
         is_restart = connection in self._lwd_seen_connections
         reset_result = self._lwd_reset_sidecar_peer(connection) if is_restart else None
@@ -680,6 +702,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
     ) -> bool:
         """IO thread: preserve order and hand business messages to the engine."""
+        if peer in self._lwd_retired_edges:
+            return True
         if not isinstance(
             msg,
             (
@@ -724,6 +748,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_handle_edge_message(
         self, peer: LwdPeer, msg: LwdEdgeToCloudMessage, extra: LwdExtra
     ) -> None:
+        if peer in self._lwd_retired_edges:
+            return
         lwd_logger.info(
             "[LWD][cloud] ingest msg=%s seqno=%s",
             type(msg).__name__,
@@ -825,7 +851,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         machinery — registration resets the seqno ledgers and resends
         the scheduling limits, the heartbeat fan-out picks the peer up
         from `_lwd_edges`. A data-plane or MQ refusal keeps the edge
-        control-plane only; the next detected increment retries.
+        control-plane only; the next detected change retries (the retry
+        set below makes that independent of the diff baseline, which now
+        advances with every applied change).
         Idempotent per edge and per connection: replays do not disturb
         the live allowlist, the listener's route table or the MQs."""
         plane = self._lwd_control_plane
@@ -845,6 +873,25 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             and connection.connection_id.dp_idx
             == self.vllm_config.parallel_config.data_parallel_index
         ]
+        # Baseline-advance companion (the same rationale as the edge's):
+        # retry the halves that stayed control-plane only — a runtime
+        # connection whose data-plane build or MQ wiring refused — on
+        # every detected change, instead of relying on the verdict to
+        # re-carry them.
+        for connection in tuple(self._lwd_runtime_connections.values()):
+            if connection.connection_id in self._lwd_hint_mqs:
+                continue  # fully applied (wired); nothing to retry
+            self._lwd_build_runtime_connection(connection)
+        for connection in my_connections:
+            # Clear the retirement guard before reopening the allowlist: a fast
+            # HELLO must never register successfully and then be dropped by an
+            # engine-side retired-peer check.
+            self._lwd_retired_edges.discard(
+                LwdPeer(
+                    connection.connection_id.edge_id,
+                    connection.connection_id.dp_idx,
+                )
+            )
         for edge_id in increment.new_edge_ids:
             # Only admit edges that connect to THIS cloud.
             if not any(
@@ -860,29 +907,274 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 edge_id,
             )
         for connection in my_connections:
-            # The UCX listener, token route table and IO registry live in
-            # the WORKER processes (MultiprocExecutor); the data-plane
-            # hook registry is process-local and empty in the EngineCore.
-            # Build via collective_rpc: the endpoint Worker (the one
-            # that owns the shared listener) does the work, others return
-            # None (not their job, distinct from False = refused).
-            results = self.model_executor.collective_rpc(
-                "lwd_build_runtime_connection", args=(connection,)
-            )
-            built = any(result is True for result in results)
-            if not built:
-                lwd_logger.error(
-                    "[LWD] data-plane build refused for %s; the edge's UP "
-                    "frames will keep retrying the listener (retried on "
-                    "the next topology change)",
-                    connection.connection_id,
-                )
-                continue
+            self._lwd_runtime_connections[connection.connection_id] = connection
+            self._lwd_build_runtime_connection(connection)
+
+    def _lwd_build_runtime_connection(self, connection: LwdDPConnection) -> None:
+        """One runtime connection's data-plane pair and MQ wiring — the
+        half of the increment that can refuse (memory budget, NPU
+        assembly, MQ failure). Kept idempotent and re-callable: the
+        retry loop above re-runs it until the connection lands in
+        `_lwd_hint_mqs` (wired = fully applied)."""
+        # The UCX listener, token route table and IO registry live in the
+        # WORKER processes (MultiprocExecutor); the data-plane hook
+        # registry is process-local and empty in the EngineCore.
+        # Build via collective_rpc: the endpoint Worker (the one that
+        # owns the shared listener) does the work, others return
+        # None (not their job, distinct from False = refused).
+        results = self.model_executor.collective_rpc(
+            "lwd_build_runtime_connection", args=(connection,)
+        )
+        built = any(result is True for result in results)
+        if not built:
             lwd_logger.error(
-                "[LWD] runtime connection %s built (serve pair on the shared listener)",
+                "[LWD] data-plane build refused for %s; the edge's UP "
+                "frames will keep retrying the listener (retried on the "
+                "next topology change)",
                 connection.connection_id,
             )
-            self._lwd_wire_runtime_hint_mq(connection.connection_id)
+            return
+        lwd_logger.error(
+            "[LWD] runtime connection %s built (serve pair on the shared listener)",
+            connection.connection_id,
+        )
+        self._lwd_wire_runtime_hint_mq(connection.connection_id)
+
+    def _lwd_apply_topology_decrement(
+        self, decrement: LwdTopologyDecrement
+    ) -> str | None:
+        """Kill-first scale-in, the cloud half: retire every connection of
+        a REMOVED EDGE to THIS cloud. The gate is registration, not a
+        heartbeat — a killed edge's ROUTER session unregisters within ~one
+        beat; a live one would race its own in-flight traffic through
+        every step below. The allowlist shrink makes the removal permanent:
+        a restarted member's HELLO bounces with the existing
+        not-connected rejection. Idempotent per connection; returns the
+        refusal reason, or None once every removal retired (the base then
+        advances the diff baseline)."""
+        plane = self._lwd_control_plane
+        assert isinstance(plane, LwdCloudControlPlane)
+        dp_rank = self.vllm_config.parallel_config.data_parallel_index
+        # The same ownership filter as the increment hook (per cloud
+        # instance, per DP rank); only REMOVED EDGES retire here — the
+        # removed CLOUD side of a decrement belongs to engines that are
+        # gone.
+        mine = [
+            connection
+            for connection in decrement.removed_connections
+            if connection.connection_id.edge_id in decrement.removed_edge_ids
+            and connection.connection_id.cloud_id == self.lwd_config.instance_id
+            and connection.connection_id.dp_idx == dp_rank
+        ]
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        if (
+            pending is not None
+            and pending.new_topology.digest != decrement.new_topology.digest
+        ):
+            return (
+                "a previous topology decrement is still retiring; finish it "
+                "or restore its original topology before starting another"
+            )
+        # The gate: every removed edge that connects to this cloud DP must
+        # already be unregistered (the kill-first contract's precondition).
+        alive = (
+            []
+            if pending is not None
+            else sorted(
+                {
+                    connection.connection_id.edge_id
+                    for connection in mine
+                    if (
+                        LwdPeer(connection.connection_id.edge_id, dp_rank)
+                        in self._lwd_edges
+                        or plane.is_peer_registered(
+                            LwdPeer(connection.connection_id.edge_id, dp_rank)
+                        )
+                    )
+                }
+            )
+        )
+        if alive:
+            return (
+                f"instance removed: edge(s) {alive} still registered "
+                "(kill the member first, wait ~one beat, then replace the "
+                "file again); serving continues on the realized plan"
+            )
+        if pending is None:
+            self._lwd_pending_decrement = decrement
+            self._lwd_pending_baseline = self._lwd_diff_baseline
+            self._lwd_pending_evictions = {}
+            self._lwd_pending_retirement_connections = {}
+        # Block queued and future frames before the allowlist/session teardown.
+        self._lwd_retired_edges.update(
+            LwdPeer(connection.connection_id.edge_id, dp_rank) for connection in mine
+        )
+        for edge_id in sorted(
+            {cast(int, connection.connection_id.edge_id) for connection in mine}
+        ):
+            done = self._lwd_pending_evictions.get(edge_id)
+            if done is None:
+                done = threading.Event()
+                if not plane.disallow_edge(edge_id, done=done):
+                    return f"edge {edge_id} is the last allowlist entry"
+                self._lwd_pending_evictions[edge_id] = done
+            if not done.wait(5.0):
+                return f"edge {edge_id} control-session eviction timed out"
+            lwd_logger.error(
+                "[LWD][cloud] edge %d removed from the handshake allowlist "
+                "and its current session was evicted",
+                edge_id,
+            )
+        errors: list[str] = []
+        for connection in mine:
+            cid = connection.connection_id
+            peer = LwdPeer(cid.edge_id, dp_rank)
+            self._lwd_pending_retirement_connections[cid] = connection
+            # An unregistered edge only proves its control session is gone;
+            # its requests may still occupy this surviving cloud. Retire them
+            # into the native ABORT path before removing any connection state.
+            self._lwd_retire_connection_requests(cid)
+            # No done-MQ drain can arrive after the MQs and serve pair are
+            # removed. Finish the retirement tombstones those seqnos held open
+            # before forgetting the connection itself.
+            for seqno in tuple(self._lwd_ledger.pending_seqnos.get(cid, {})):
+                self._lwd_ledger.complete_seqno(cid, seqno)
+            # The seqno accounts (the same pops a re-registration reset
+            # does), the registration books and the beat fan-out leave
+            # first; the retry set drops the member so a later detected
+            # change cannot rebuild it.
+            self._lwd_ledger.forget_connection(cid)
+            self._lwd_seen_connections.discard(cid)
+            self._lwd_edges.discard(peer)
+            # The MQs and the hint sender, when this engine ever wired
+            # them (planned at startup, runtime via the wire hook): shut
+            # down with the rollback idiom. Guarded by membership, so a
+            # bare unit-test engine never imports the plugin.
+            if cid in self._lwd_hint_mqs or cid in self._lwd_done_mqs:
+                from vllm_ascend.worker.lwd_cloud_model.lwd_pre_recv import (
+                    forget_irecv_connection,
+                )
+
+                forget_irecv_connection(cid)
+                for registry in (self._lwd_hint_mqs, self._lwd_done_mqs):
+                    mq = registry.get(cid)
+                    if mq is None:
+                        registry.pop(cid, None)
+                        continue
+                    try:
+                        mq.shutdown()
+                    except Exception as exc:
+                        lwd_logger.exception("[LWD] MQ shutdown failed for %s", cid)
+                        errors.append(f"MQ shutdown for {cid}: {exc!r}")
+                    else:
+                        registry.pop(cid, None)
+            # The workers retire the serve pair and drop their per-rank
+            # connection state (the removal twin of the build RPC); a
+            # worker without local IOs reports None, the endpoint True.
+            try:
+                results = self.model_executor.collective_rpc(
+                    "lwd_retire_runtime_connection", args=(connection,)
+                )
+            except Exception as exc:
+                lwd_logger.exception("[LWD] connection %s retirement RPC failed", cid)
+                errors.append(f"worker retirement RPC for {cid}: {exc!r}")
+                continue
+            retired = sum(1 for result in results if result is True)
+            if retired != 1:
+                errors.append(
+                    f"worker retirement for {cid}: expected one endpoint, got {retired}"
+                )
+                continue
+            self._lwd_runtime_connections.pop(cid, None)
+            lwd_logger.error(
+                "[LWD] connection %s retired (ledger, MQs and serve pair; "
+                "%d/%d worker(s) held IOs)",
+                cid,
+                retired,
+                len(results),
+            )
+        if errors:
+            return "; ".join(errors)
+        self._lwd_pending_decrement = None
+        self._lwd_pending_baseline = None
+        self._lwd_pending_evictions = {}
+        self._lwd_pending_retirement_connections = {}
+        return None
+
+    def _lwd_pending_topology_digests(self) -> tuple[str, str] | None:
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        baseline = getattr(self, "_lwd_pending_baseline", None)
+        if pending is None or baseline is None:
+            return None
+        return pending.new_topology.digest, baseline.digest
+
+    def _lwd_restore_topology_retirement(
+        self, candidate: LwdTopology
+    ) -> LwdTopologyUpdateRejected | bool:
+        pending = getattr(self, "_lwd_pending_decrement", None)
+        if pending is None:
+            return False
+        baseline = getattr(self, "_lwd_pending_baseline", None)
+        if baseline is None or candidate.digest != baseline.digest:
+            return False
+        if getattr(self, "_lwd_pending_retirement_connections", {}):
+            # Destructive retirement cannot be rolled back. Finish it, then
+            # use the normal increment path to build a fresh generation.
+            try:
+                refusal = self._lwd_apply_topology_decrement(pending)
+                if refusal is not None:
+                    return LwdTopologyUpdateRejected(reason=refusal)
+                target = pending.new_topology
+                self._lwd_diff_baseline = target
+                self._lwd_topology_file_digest = target.digest
+                regrow = diff_topology(target, candidate)
+                if not isinstance(regrow, LwdTopologyIncrement):
+                    return LwdTopologyUpdateRejected(
+                        reason="retirement restore did not produce a pure increment"
+                    )
+                self._lwd_apply_topology_increment(regrow)
+            except Exception as exc:
+                return LwdTopologyUpdateRejected(
+                    reason=(
+                        f"retirement restore/regrow failed: {exc!r}; "
+                        "the current realized plan stays retryable"
+                    )
+                )
+            self._lwd_diff_baseline = candidate
+            self._lwd_topology_file_digest = candidate.digest
+            lwd_logger.error("[LWD] retirement completed and original plan regrown")
+            return True
+        plane = self._lwd_control_plane
+        assert isinstance(plane, LwdCloudControlPlane)
+        dp_rank = self.vllm_config.parallel_config.data_parallel_index
+        try:
+            for edge_id, done in getattr(self, "_lwd_pending_evictions", {}).items():
+                if not done.wait(5.0):
+                    raise RuntimeError(
+                        f"edge {edge_id} eviction is still pending during restore"
+                    )
+            for connection in pending.removed_connections:
+                cid = connection.connection_id
+                if cid.cloud_id != self.lwd_config.instance_id or cid.dp_idx != dp_rank:
+                    continue
+                self._lwd_retired_edges.discard(LwdPeer(cid.edge_id, dp_rank))
+                plane.allow_edge(cid.edge_id)
+        except Exception as exc:
+            lwd_logger.exception("[LWD] topology retirement restore failed")
+            return LwdTopologyUpdateRejected(
+                reason=(
+                    f"topology retirement restore failed: {exc!r}; "
+                    "the original file stays retryable"
+                )
+            )
+        self._lwd_pending_decrement = None
+        self._lwd_pending_baseline = None
+        self._lwd_pending_evictions = {}
+        self._lwd_pending_retirement_connections = {}
+        lwd_logger.error(
+            "[LWD] pending topology retirement cancelled; original plan restored"
+        )
+        return True
 
     def _lwd_wire_runtime_hint_mq(self, connection: LwdConnectionId) -> None:
         """C-4: wire one runtime connection's hint/done MQ pair — the
@@ -1149,8 +1441,10 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         request.lwd_prefix_nonce = req_notify.prefix_nonce
         # A speculative edge already embeds from its probe hit: that row is
         # the stager's floor and the cloud schedules no lower than it.
-        request.lwd_prefix_speculative = req_notify.prefix_speculative
-        request.lwd_prefix_start = req_notify.prefix_hit_tokens
+        request.lwd_prefix_speculative = (  # type: ignore[attr-defined]
+            req_notify.prefix_speculative
+        )
+        request.lwd_prefix_start = req_notify.prefix_hit_tokens  # type: ignore[attr-defined]
         request.lwd_wire_hashes_adopted = (
             local_hasher is not None and len(req_notify.block_hashes) == expected
         )

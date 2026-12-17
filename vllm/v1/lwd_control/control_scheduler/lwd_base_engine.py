@@ -19,6 +19,7 @@ import zmq
 
 from vllm.config.lwd import (
     LwdTopology,
+    LwdTopologyDecrement,
     LwdTopologyIncrement,
     LwdTopologyUpdateRejected,
     diff_topology,
@@ -110,6 +111,13 @@ class _LwdEngineListener:
         # The plane has logged the crash.
         self._engine._lwd_fail(reason)
 
+    def on_tick(self) -> None:
+        # Keep the IO thread alive; the hook must never fail the plane.
+        try:
+            self._engine._lwd_on_control_io_tick()
+        except Exception:
+            lwd_logger.exception("[comm] control-plane tick hook failed")
+
 
 class LwdBaseEngineCore(EngineCoreProc):
     """EngineCoreProc of an LWD edge or cloud.
@@ -193,7 +201,7 @@ class LwdBaseEngineCore(EngineCoreProc):
         applies only the connections of its own instance (see the apply
         hooks). Device comm never watches — the HCCL path stays
         untouched."""
-        if self.lwd_config.topology.dynamic_membership:
+        if getattr(self.lwd_config.topology, "dynamic_membership", False):
             return False
         scene = self.lwd_config.topology.deployment.scene
         return self.lwd_config.topology.is_host_comm and (
@@ -206,6 +214,12 @@ class LwdBaseEngineCore(EngineCoreProc):
         the input-queue tick; the engine thread (the single writer)
         re-reads, validates and diffs on receipt."""
         self._lwd_topology_file_digest = self.lwd_config.topology.digest
+        # The diff baseline starts as the startup plan and advances with
+        # every APPLIED change (increment or decrement). This is the one
+        # contract change of the shrink phases: a baseline pinned to the
+        # startup plan cannot see a shrink after a regrow, and a baseline
+        # that advances on refusals could not roll a rejected file back.
+        self._lwd_diff_baseline = self.lwd_config.topology
         try:
             self._lwd_topology_mtime_ns: int | None = os.stat(
                 self.lwd_config.path
@@ -241,12 +255,13 @@ class LwdBaseEngineCore(EngineCoreProc):
 
     def _lwd_process_topology_reload(
         self,
-    ) -> LwdTopologyIncrement | LwdTopologyUpdateRejected | None:
+    ) -> LwdTopologyIncrement | LwdTopologyDecrement | LwdTopologyUpdateRejected | None:
         """Detect-only core, engine thread: re-read + validate + diff the
-        topology file, then hand an accepted increment to the role hook.
-        A rejected or unparsable file never touches the realized snapshot
-        and serving continues on it. The last-seen file digest suppresses
-        repeat verdicts for unchanged content (mtime touches included)."""
+        topology file, then hand an accepted increment or decrement to its
+        role hook. A rejected or unparsable file never touches the realized
+        snapshot and serving continues on it. The last-seen file digest
+        suppresses repeat verdicts for unchanged content (mtime touches
+        included)."""
         try:
             candidate = LwdTopology.from_file(self.lwd_config.path)
         except ValueError as exc:
@@ -258,6 +273,25 @@ class LwdBaseEngineCore(EngineCoreProc):
             # continues on the realized snapshot; the next tick retries.
             lwd_logger.error("[LWD] topology update rejected: unreadable file: %s", exc)
             return LwdTopologyUpdateRejected(reason=f"unreadable file: {exc}")
+        pending = self._lwd_pending_topology_digests()
+        if pending is not None:
+            target_digest, baseline_digest = pending
+            if candidate.digest == baseline_digest:
+                restored = self._lwd_restore_topology_retirement(candidate)
+                if isinstance(restored, LwdTopologyUpdateRejected):
+                    return restored
+                if restored:
+                    return None
+                return LwdTopologyUpdateRejected(
+                    reason="topology retirement restore did not complete"
+                )
+            if candidate.digest != target_digest:
+                return LwdTopologyUpdateRejected(
+                    reason=(
+                        "topology retirement in progress; write the pending "
+                        "target or restore the original topology"
+                    )
+                )
         if candidate.digest == self._lwd_topology_file_digest:
             # The file moved (mtime ticked) but its canonical content is
             # identical — comments/formatting only. The watcher IS alive;
@@ -267,10 +301,45 @@ class LwdBaseEngineCore(EngineCoreProc):
                 "identical; nothing to apply"
             )
             return None
-        self._lwd_topology_file_digest = candidate.digest
-        verdict = diff_topology(self.lwd_config.topology, candidate)
+        verdict = diff_topology(self._lwd_diff_baseline, candidate)
         if isinstance(verdict, LwdTopologyUpdateRejected):
+            self._lwd_topology_file_digest = candidate.digest
             lwd_logger.error("[LWD] topology update rejected: %s", verdict.reason)
+            return verdict
+        if isinstance(verdict, LwdTopologyDecrement):
+            # Kill-first scale-in: detection is shared, the retirement is
+            # per-role. The role hook returns None once it retired
+            # everything — the diff baseline then advances to the
+            # candidate, so a later regrow is a pure addition and a later
+            # re-shrink is detectable. A refusal reason keeps the
+            # realized plan AND the baseline untouched.
+            lwd_logger.error(
+                "[LWD] topology decrement detected: -%d edge(s) %s, -%d "
+                "cloud(s) %s, -%d connection(s)",
+                len(verdict.removed_edge_ids),
+                list(verdict.removed_edge_ids),
+                len(verdict.removed_cloud_ids),
+                list(verdict.removed_cloud_ids),
+                len(verdict.removed_connections),
+            )
+            try:
+                refusal = self._lwd_apply_topology_decrement(verdict)
+            except Exception as exc:
+                lwd_logger.exception("[LWD] topology decrement failed")
+                return LwdTopologyUpdateRejected(
+                    reason=(
+                        f"topology decrement failed: {exc!r}; the realized "
+                        "baseline and file digest stay retryable"
+                    )
+                )
+            if refusal is not None:
+                lwd_logger.error("[LWD] topology update rejected: %s", refusal)
+                return LwdTopologyUpdateRejected(reason=refusal)
+            self._lwd_diff_baseline = verdict.new_topology
+            self._lwd_topology_file_digest = candidate.digest
+            lwd_logger.error(
+                "[LWD] topology decrement applied (diff baseline advanced)"
+            )
             return verdict
         if not verdict.new_connections:
             # The file's semantics moved (e.g. a tunable-only change) but
@@ -281,6 +350,7 @@ class LwdBaseEngineCore(EngineCoreProc):
                 list(verdict.new_edge_ids),
                 list(verdict.new_cloud_ids),
             )
+            self._lwd_topology_file_digest = candidate.digest
             return None
         lwd_logger.error(
             "[LWD] topology increment detected: +%d edge(s) %s, +%d cloud(s) "
@@ -291,8 +361,33 @@ class LwdBaseEngineCore(EngineCoreProc):
             list(verdict.new_cloud_ids),
             len(verdict.new_connections),
         )
-        self._lwd_apply_topology_increment(verdict)
+        try:
+            self._lwd_apply_topology_increment(verdict)
+        except Exception as exc:
+            lwd_logger.exception("[LWD] topology increment failed")
+            return LwdTopologyUpdateRejected(
+                reason=(
+                    f"topology increment failed: {exc!r}; the realized "
+                    "baseline and file digest stay retryable"
+                )
+            )
+        # The increment is applied (a refused data-plane half stays
+        # control-plane only; the role hook retries it on the next change):
+        # the baseline advances with it, so a later shrink diffs against
+        # the REALIZED plan — never the startup one — and is detectable.
+        self._lwd_diff_baseline = verdict.new_topology
+        self._lwd_topology_file_digest = candidate.digest
         return verdict
+
+    def _lwd_pending_topology_digests(self) -> tuple[str, str] | None:
+        """Role hook: (pending target, original baseline), if retirement is active."""
+        return None
+
+    def _lwd_restore_topology_retirement(
+        self, candidate: LwdTopology
+    ) -> LwdTopologyUpdateRejected | bool:
+        """Role hook: cancel a pending retirement when the realized plan is restored."""
+        return False
 
     def _lwd_apply_topology_increment(self, increment: LwdTopologyIncrement) -> None:
         """Role hook: apply the half of the increment this engine owns. The
@@ -302,6 +397,26 @@ class LwdBaseEngineCore(EngineCoreProc):
         lwd_logger.info(
             "[LWD] topology increment recorded (role=%s has no runtime apply yet)",
             self.lwd_config.role,
+        )
+
+    def _lwd_apply_topology_decrement(
+        self, decrement: LwdTopologyDecrement
+    ) -> str | None:
+        """Role hook for a shrink verdict (kill-first scale-in): retire the
+        half of the removal this engine owns — the edge retires a removed
+        cloud's links, ledgers and probe targets; the cloud shrinks its
+        handshake allowlist. Returns None once retired (the caller then
+        advances the diff baseline to the candidate), or the refusal
+        reason to reject with. The base refuses: the per-role retirement
+        halves are not implemented yet, so serving continues on the
+        realized plan — the runtime behavior of the previous
+        all-addition contract, now behind a narrower, named reason."""
+        return (
+            f"instance removed: edge(s) {list(decrement.removed_edge_ids)}, "
+            f"cloud(s) {list(decrement.removed_cloud_ids)} refused by "
+            f"role={self.lwd_config.role} (the shrink retirement is not "
+            "implemented for this role yet); serving continues on the "
+            "realized plan"
         )
 
     def _lwd_start_control_plane(self) -> LwdControlPlane:
@@ -626,6 +741,13 @@ class LwdBaseEngineCore(EngineCoreProc):
 
     def _lwd_handle_peer_registered(self, peer: LwdPeer) -> None:
         """Engine thread: `peer` completed the handshake."""
+
+    def _lwd_on_control_io_tick(self) -> None:
+        """Control-plane IO thread, ~100ms cadence: the plane's periodic
+        poll point. The base owns nothing; the edge overrides it to drive
+        the heartbeat sweep of an idle engine (verdicts, logs and teardown
+        then no longer wait for traffic)."""
+        return None
 
     # ------------------------------------------------------------------ #
     # Engine interface overrides                                         #

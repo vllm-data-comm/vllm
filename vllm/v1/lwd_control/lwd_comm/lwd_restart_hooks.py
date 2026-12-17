@@ -17,7 +17,7 @@ from collections.abc import Callable
 
 from vllm.lwd_logger import lwd_logger
 
-LwdCloudRestartHook = Callable[[int, int, str], None]
+LwdCloudRestartHook = Callable[[int | str, int, str], None]
 """(cloud_id, dp_idx, reason) -> teardown of that cloud DP's local links."""
 
 
@@ -32,7 +32,7 @@ def register_cloud_restart_hook(hook: LwdCloudRestartHook) -> None:
             _hooks.append(hook)
 
 
-def notify_cloud_restarted(cloud_id: int, dp_idx: int, reason: str) -> None:
+def notify_cloud_restarted(cloud_id: int | str, dp_idx: int, reason: str) -> None:
     """Fire every registered hook for one cloud DP restart verdict."""
     with _lock:
         hooks = list(_hooks)
@@ -41,7 +41,7 @@ def notify_cloud_restarted(cloud_id: int, dp_idx: int, reason: str) -> None:
             hook(cloud_id, dp_idx, reason)
         except Exception:
             lwd_logger.exception(
-                "[LWD] cloud restart hook failed for cloud=%d dp=%d (%s)",
+                "[LWD] cloud restart hook failed for cloud=%s dp=%d (%s)",
                 cloud_id,
                 dp_idx,
                 reason,

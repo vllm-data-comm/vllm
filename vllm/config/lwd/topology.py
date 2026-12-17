@@ -1235,11 +1235,12 @@ class LwdTopology:
 class LwdTopologyIncrement:
     """A validated pure-addition update for a running Host engine.
 
-    ``new_connections`` are everything Phase B/C must build. The startup
-    topology remains the diff baseline; ``new_topology`` is only candidate
-    data carried with this increment and never advances that baseline. An
-    empty ``new_connections`` is a no-op (the file was touched but its
-    semantics did not change)."""
+    ``new_connections`` are everything Phase B/C must build. After the role
+    apply hook succeeds, the engine advances its realized diff baseline to
+    ``new_topology``; a refusal or exception leaves the baseline unchanged.
+    The immutable startup topology remains available separately for startup
+    wiring. An empty ``new_connections`` is a no-op (the file was touched but
+    its semantics did not change)."""
 
     new_edge_ids: tuple[int, ...]
     new_cloud_ids: tuple[int, ...]
@@ -1256,6 +1257,26 @@ class LwdTopologyUpdateRejected:
     re-reading the same file yields the same result."""
 
     reason: str
+
+
+@dataclass(frozen=True)
+class LwdTopologyDecrement:
+    """A validated pure-removal update for a running Host engine (kill-first
+    scale-in: the yaml removal confirms a member the liveness path already
+    judged silent).
+
+    ``removed_connections`` are everything the apply hook must retire. A host
+    ``lwd_cluster`` may remove any subset of its sparse instance IDs; layouts
+    that require contiguous IDs remain tail-only by construction. Survivors
+    are byte-identical (checked).
+    ``new_topology`` is the candidate; the engine's diff baseline advances to
+    it only after the role's apply hook retires everything — a refusal keeps
+    the realized plan and the baseline untouched."""
+
+    removed_edge_ids: tuple[int, ...]
+    removed_cloud_ids: tuple[int, ...]
+    removed_connections: tuple[LwdDPConnection, ...]
+    new_topology: LwdTopology
 
 
 def _first_change(path: str, old: Any, new: Any) -> str | None:
@@ -1308,10 +1329,78 @@ def _relaxed_edge_snapshot(
     return snapshot
 
 
+def _diff_shrink(
+    old: LwdTopology,
+    new: LwdTopology,
+    removed_edges: set[int],
+    removed_clouds: set[int],
+) -> LwdTopologyDecrement | LwdTopologyUpdateRejected:
+    """The removal half of the runtime update contract (kill-first
+    scale-in). Layout validation pins the candidate's link set to its own
+    instances, so the checks here are: every survivor byte-identical (the
+    same R2 comparison restricted to the intersection — a shrink may not
+    smuggle edits to a surviving instance), and the link set moved by
+    exactly the removed instances' links. A host lwd_cluster may remove any
+    sparse IDs; contiguous layouts remain tail-only by construction."""
+    for role, old_instances, new_instances in (
+        ("edge", old.edges, new.edges),
+        ("cloud", old.clouds, new.clouds),
+    ):
+        new_by_id = {instance.id: instance for instance in new_instances}
+        for instance in old_instances:
+            fresh = new_by_id.get(instance.id)
+            if fresh is None:
+                continue  # the removal itself — allowed
+            change = _first_change(
+                f"{role} {instance.id}", asdict(instance), asdict(fresh)
+            )
+            if change is not None:
+                return LwdTopologyUpdateRejected(
+                    f"existing instance modified: {change}"
+                )
+    assert old.instance_links is not None
+    assert new.instance_links is not None
+    old_links = set(old.instance_links)
+    new_links = set(new.instance_links)
+    removed_links = old_links - new_links
+
+    def link_key(link: LwdLink) -> tuple[int, int]:
+        return (link.edge, link.cloud)
+
+    added_link = min(new_links - old_links, key=link_key, default=None)
+    if added_link is not None:
+        return LwdTopologyUpdateRejected(
+            f"link added while instances were removed: "
+            f"edge {added_link.edge} - cloud {added_link.cloud}"
+        )
+    for link in sorted(removed_links, key=link_key):
+        if link.edge not in removed_edges and link.cloud not in removed_clouds:
+            return LwdTopologyUpdateRejected(
+                f"link removed without its instance: "
+                f"edge {link.edge} - cloud {link.cloud}"
+            )
+    removed_connections: list[LwdDPConnection] = []
+    for link in sorted(removed_links, key=link_key):
+        # The same per-link cloud filter as the increment path: a removed
+        # link's connections are the retiring half the apply hook gets.
+        edge_conns = old.connections("edge", link.edge)
+        removed_connections.extend(
+            conn for conn in edge_conns if conn.connection_id.cloud_id == link.cloud
+        )
+    return LwdTopologyDecrement(
+        tuple(sorted(removed_edges)),
+        tuple(sorted(removed_clouds)),
+        tuple(removed_connections),
+        new,
+    )
+
+
 def diff_topology(
     old: LwdTopology, new: LwdTopology
-) -> LwdTopologyIncrement | LwdTopologyUpdateRejected:
-    """Validate a runtime topology update as a pure addition (v1 contract).
+) -> LwdTopologyIncrement | LwdTopologyDecrement | LwdTopologyUpdateRejected:
+    """Validate a runtime topology update as a pure addition or a pure
+    removal (kill-first scale-in: the yaml removal confirms a member the
+    liveness path already judged silent).
 
     Preconditions: both topologies come from ``from_dict``, so the full
     layout validation (scene shape, port uniqueness, count consistency,
@@ -1319,20 +1408,25 @@ def diff_topology(
     order:
 
     * R0 the scene stays the same: ``edge_share`` (the single structural
-      exception) adds whole edge/cloud pairs; ``lwd_cluster`` (the one
-      full-mesh family) adds either role, so only a scene flip is a plan
-      change;
+      exception) moves by whole edge/cloud pairs; ``lwd_cluster`` (the one
+      full-mesh family) moves by either role, so only a scene flip is a
+      plan change;
     * R1 global blocks are frozen (see ``_frozen_blocks``): they size the
       realized pools (``up_buffer_size``), seed channel scrambling and
       configure the control plane — none can be applied retroactively;
+    * R5 one direction per change: additions and removals may not mix in
+      one update — the apply halves are separate machinery (build vs
+      retire), and a mixed verdict would have to reason about both;
+    * removals (``_diff_shrink``): arbitrary sparse IDs in host lwd_cluster,
+      tail-only in contiguous layouts, survivors byte-identical, and the link
+      set moves by exactly the removed instances' links;
     * R2 every realized instance survives byte-identical, dp list and
       coordination block included — which also pins every realized
-      connection and rules out shrink (scale-in keeps its existing
-      kill + liveness semantics). No exemption is needed on this
-      schema: a new cloud's coordination URL lives in the cloud's own
-      ``LwdDP.coord_url`` block, so adding a cloud requires no edit to
-      any existing instance (the old-branch ``control_url_map``
-      exemption targeted a field this schema retired);
+      connection. No exemption is needed on this schema: a new cloud's
+      coordination URL lives in the cloud's own ``LwdDP.coord_url`` block,
+      so adding a cloud requires no edit to any existing instance (the
+      old-branch ``control_url_map`` exemption targeted a field this
+      schema retired);
     * R3 links are addition-only: a swap of realized links is a change;
     * R4 the addition shape is the family's: edge_share adds whole
       instance pairs and a new link may not cross old and new instances
@@ -1340,9 +1434,10 @@ def diff_topology(
       validation (full-mesh completeness) already pins the link set, so no
       shape-specific check is needed.
 
-    Existing instance ids cannot be removed or changed. Host-comm
-    ``lwd_cluster`` additions may use any unused non-negative ids; other
-    layouts retain their contiguous-id contract."""
+    Existing instance ids cannot be renumbered. Host-comm ``lwd_cluster``
+    additions may use any unused non-negative ids, and a pure removal may
+    drop any subset of them while leaving every survivor byte-identical.
+    Other layouts retain their contiguous-id contract."""
     if old.digest == new.digest:
         return LwdTopologyIncrement((), (), (), new)
     if old.deployment.scene != new.deployment.scene:
@@ -1359,7 +1454,21 @@ def diff_topology(
             return LwdTopologyUpdateRejected(f"global block changed: {change}")
     old_edges = {instance.id for instance in old.edges}
     old_clouds = {instance.id for instance in old.clouds}
-    added_clouds = {instance.id for instance in new.clouds} - old_clouds
+    new_edges = {instance.id for instance in new.edges}
+    new_clouds = {instance.id for instance in new.clouds}
+    added_edges = new_edges - old_edges
+    added_clouds = new_clouds - old_clouds
+    removed_edges = old_edges - new_edges
+    removed_clouds = old_clouds - new_clouds
+    if (added_edges or added_clouds) and (removed_edges or removed_clouds):
+        return LwdTopologyUpdateRejected(
+            f"mixed addition and removal in one change: "
+            f"+edge(s) {sorted(added_edges)}, +cloud(s) {sorted(added_clouds)}, "
+            f"-edge(s) {sorted(removed_edges)}, -cloud(s) {sorted(removed_clouds)}; "
+            "change one direction at a time"
+        )
+    if removed_edges or removed_clouds:
+        return _diff_shrink(old, new, removed_edges, removed_clouds)
     for role, old_instances, new_instances in (
         ("edge", old.edges, new.edges),
         ("cloud", old.clouds, new.clouds),

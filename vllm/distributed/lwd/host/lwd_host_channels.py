@@ -59,6 +59,7 @@ from vllm.v1.lwd_comm.data_comm.ucx_channel import LwdUcxListener
 from vllm.v1.lwd_comm.lwd_up_payload import hash_layer_count
 from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
     register_data_plane_add_hook,
+    register_data_plane_remove_hook,
 )
 
 from ..lwd_types import LwdChannelType
@@ -134,7 +135,7 @@ class LwdHostLinkPlan:
     down_block_mb: int
     qos: LwdQosDataPlane
     sidecar: bool
-    backend: str = "uct"
+    backend: Literal["uct", "ucp"] = "uct"
 
 
 def lwd_data_plane_comm() -> str:
@@ -374,7 +375,7 @@ def _register_peer_restart(
     io.on_peer_restart(on_restart)
 
 
-def _teardown_cloud_dp(cloud_id: int, dp_idx: int, reason: str) -> None:
+def _teardown_cloud_dp(cloud_id: int | str, dp_idx: int, reason: str) -> None:
     """Restart verdict from the edge's liveness sweep (phase 2): fail every
     local IO of that (cloud, dp) so a dead peer holds no zombie endpoint.
     In-flight ops end with ERROR (the containment settles them per
@@ -609,6 +610,10 @@ def lwd_init_host_channels() -> None:
     # here means the engine's notify can only ever reach an initialized
     # plane, in this process, on this device.
     register_data_plane_add_hook(lwd_add_runtime_connection)
+    # The runtime link retirement (kill-first scale-in): the same
+    # init-time registration discipline, the mirror direction.
+    if not dynamic:
+        register_data_plane_remove_hook(lwd_retire_cloud_connection)
     _UCX_CHANNELS_INITIALIZED = True
 
 
@@ -850,8 +855,82 @@ def lwd_host_has_listener(dp_idx: int) -> bool:
     return any(dp == dp_idx for _backend, _cloud_id, dp in _UCX_LISTENERS)
 
 
+def lwd_retire_cloud_connection(conn: LwdDPConnection) -> bool:
+    """The retirement half of ``lwd_add_runtime_connection`` (kill-first
+    scale-in): permanently retire one connection's UCX links. Three
+    differences from the restart teardown (``_teardown_cloud_dp``, which
+    the liveness verdict fires): the IOs are UNREGISTERED (a restart keeps
+    them for the returning peer), the channels are SHUT DOWN (the
+    reconnect supervisor exits — a removed member is not awaited), and the
+    host budget returns. Mid-run, like the add — on the edge engine
+    thread (in-process) or the cloud's endpoint Worker (via the
+    ``lwd_retire_runtime_connection`` RPC). Every matching IO is attempted;
+    failures are aggregated and raised so the caller can retry. Returns True
+    when local IOs retired, False when this process held none."""
+    plan = _CACHED_PLAN
+    if plan is None or not _UCX_CHANNELS_INITIALIZED:
+        raise RuntimeError(
+            f"[LWD] cannot retire {conn.connection_id}: "
+            "host channels are not initialized"
+        )
+    keys = [
+        key
+        for key in tuple(_UCX_IOS)
+        if key[0] == conn.connection_id.edge_id
+        and key[1] == conn.connection_id.cloud_id
+        and key[2] == conn.connection_id.dp_idx
+    ]
+    if not keys:
+        logger.error(
+            "[LWD] connection retirement %s: no local UCX IO (nothing to "
+            "retire in this process)",
+            conn.connection_id,
+        )
+        return False
+    errors: list[Exception] = []
+    retired = 0
+    for key in keys:
+        io = _UCX_IOS[key]
+        try:
+            io.force_teardown("removed from the plan")
+            io.shutdown()
+        except Exception as exc:
+            errors.append(exc)
+            logger.exception(
+                "[LWD] connection %s failed to retire %s", conn.connection_id, key
+            )
+            continue
+        _UCX_IOS.pop(key, None)
+        retired += 1
+    global _ALLOCATED_MB
+    # Budget is returned per successful IO, including one direction of a
+    # pair. Failed IOs stay registered and retry with their remaining budget.
+    _ALLOCATED_MB = max(
+        0,
+        _ALLOCATED_MB
+        - retired * BLOCKS_PER_CHANNEL * (plan.up_block_mb + plan.down_block_mb) // 2,
+    )
+    if errors:
+        raise RuntimeError(
+            f"connection {conn.connection_id}: {len(errors)} UCX IO(s) failed to retire"
+        ) from errors[-1]
+    logger.error(
+        "[LWD] connection %s retired: %d UCX link(s) shut down and "
+        "unregistered, host budget %d/%d MiB",
+        conn.connection_id,
+        len(keys),
+        _ALLOCATED_MB,
+        _HOST_MEM_BUDGET_MB,
+    )
+    return True
+
+
 def _io(
-    edge_id: int, cloud_id: int, dp_idx: int, channel: LwdChannelType, op: str
+    edge_id: int | str,
+    cloud_id: int | str,
+    dp_idx: int,
+    channel: LwdChannelType,
+    op: str,
 ) -> LwdBaseUcxChannelIo:
     key = (edge_id, cloud_id, dp_idx, channel, op)
     try:
@@ -946,8 +1025,8 @@ def lwd_get_host_io(
     channel: LwdChannelType,
     dp_idx: int = 0,
     op: str = "send",
-    edge_id: int | None = None,
-    cloud_id: int | None = None,
+    edge_id: int | str | None = None,
+    cloud_id: int | str | None = None,
 ) -> LwdBaseUcxChannelIo:
     """The queue factory's lookup. Single-connection callers omit the
     instance ids; the (edge, cloud) pair disambiguates multi-instance
@@ -959,6 +1038,7 @@ def lwd_get_host_io(
                 "connections exist; pass edge_id/cloud_id"
             )
         ((edge_id, cloud_id),) = {(e, c) for e, c, _d, _ch, _op in _UCX_IOS}
+    assert edge_id is not None and cloud_id is not None
     return _io(edge_id, cloud_id, dp_idx, channel, op)
 
 

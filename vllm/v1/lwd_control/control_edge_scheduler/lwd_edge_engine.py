@@ -23,7 +23,7 @@ import time
 from collections import deque
 from typing import Any
 
-from vllm.config.lwd import LwdConnectionId, LwdTopologyIncrement
+from vllm.config.lwd import LwdConnectionId, LwdTopologyDecrement, LwdTopologyIncrement
 from vllm.config.lwd.topology import LwdDPConnection
 from vllm.lwd_logger import lwd_logger
 from vllm.outputs import RequestError
@@ -63,6 +63,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
 from vllm.v1.lwd_control.lwd_comm.lwd_control_plane_factory import lwd_ctrl_tos
 from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
     notify_data_plane_added,
+    notify_data_plane_removed,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdPeer
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
@@ -130,6 +131,15 @@ _LWD_SEND_RETRY_STEPS = 5
 _LWD_SEND_RETRY_INTERVAL_S = 0.2
 
 
+class _LwdHeartbeatSweepTick:
+    """`WAKEUP` payload: the IO-thread liveness driver says a silence
+    verdict is due on an engine that may be idle; the engine thread (the
+    single writer) runs the sweep."""
+
+
+_LWD_HEARTBEAT_SWEEP_TICK = _LwdHeartbeatSweepTick()
+
+
 class LwdEdgeEngineCore(LwdBaseEngineCore):
     """Edge PO engine: control plane to every cloud DP rank, cloud limits
     check and native stepping."""
@@ -143,6 +153,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # (cloud_id, dp_idx): the engine thread puts, the control-plane IO
         # thread only gets — a keyed read cannot observe a half-applied add.
         self._lwd_runtime_connections: dict[tuple[int | str, int], LwdDPConnection] = {}
+        # Connections retired by an applied shrink verdict (kill-first
+        # scale-in): full LwdConnectionId set, both planned and
+        # runtime-added members. The dispatch drop-guard and the
+        # connection resolution consult it; the control-plane link is
+        # gone with the retirement, so an entry here means the member
+        # left the plan for good.
+        self._lwd_removed_connections: set[LwdConnectionId] = set()
         # Only connections whose data-plane links are ready open for service.
         # A refused build keeps the connection control-plane only; the next
         # detected increment retries that half.
@@ -197,6 +214,28 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             )
         )
         self._lwd_heartbeat.subscribe(self._lwd_apply_silent_clouds)
+        # The IO-thread liveness driver's outstanding-tick flag: the IO
+        # thread sets it before queueing, the engine thread clears it when
+        # the tick is handled, so at most one sweep tick waits in the
+        # input queue per due verdict (see _lwd_on_control_io_tick). Must
+        # exist before the plane starts — its IO thread calls the driver
+        # from the very first tick.
+        self._lwd_sweep_tick_queued = False
+        # Partial startup: seed every PLANNED connection's liveness
+        # account one silence threshold in the past. A member that never
+        # launched is then declared silent by the first sweep, so the
+        # router's silent exclusion and the probe rotation exclude it
+        # exactly like a killed one — both only see accounts, and a
+        # never-adopted connection would otherwise stay a routing/probe
+        # candidate forever (a live incident: a 2e2c plan with one cloud
+        # absent sent every other request to it and the probe activation
+        # failure aborted it). A late cloud's first frame publishes the
+        # recovery verdict and it joins on its own; a beat that arrived
+        # mid-assembly wins over the seeding (note_planned is idempotent).
+        for connection in self.lwd_config.connections:
+            heartbeat = getattr(self, "_lwd_heartbeat", None)
+            if heartbeat is not None:
+                heartbeat.note_planned(connection.connection_id)
         # Adopted-cloud state must exist before the control plane starts:
         # a cloud's scheduling limits can arrive mid-assembly (the startup
         # wait below is exactly that arrival), and the params handler
@@ -296,10 +335,18 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         data plane (UCX links), which on success opens the connection for
         service. Idempotent per connection: serviceable connections replay
         silently; a connection whose data-plane build was refused retries
-        only that half on the next detected increment."""
+        that half on the next detected change."""
         plane = self._lwd_control_plane
         assert isinstance(plane, LwdEdgeControlPlane)
         scene = self.lwd_config.topology.deployment.scene
+        # Baseline-advance companion: the diff baseline now advances with
+        # every applied change, so a re-detected verdict no longer
+        # re-carries a connection whose data-plane build was refused.
+        # Retry those halves explicitly on every detected change instead —
+        # the same trigger the old never-advancing baseline provided.
+        for key, refused in tuple(self._lwd_runtime_connections.items()):
+            if key not in self._lwd_serviceable_connections:
+                self._lwd_open_runtime_connection_for_service(refused)
         for connection in increment.new_connections:
             # In lwd_cluster each edge engine serves only its own
             # instance's connections (other engines watch the same file
@@ -324,7 +371,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 connection.connection_id.cloud_id,
                 connection.connection_id.dp_idx,
             )
+            # A member that never starts must still reach the silence gate
+            # on a later shrink, just like a planned startup connection.
+            heartbeat = getattr(self, "_lwd_heartbeat", None)
+            if heartbeat is not None:
+                heartbeat.note_planned(connection.connection_id)
             if key in self._lwd_runtime_connections:
+                self._lwd_removed_connections.discard(connection.connection_id)
                 if key not in self._lwd_serviceable_connections:
                     self._lwd_open_runtime_connection_for_service(connection)
                 continue
@@ -338,14 +391,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             self._lwd_register_probe_cloud(connection)
             self._lwd_runtime_connections[key] = connection
             self.scheduler.lwd_add_runtime_connection(connection.connection_id)
+            # A regrown peer may send fresh frames as soon as its link is
+            # opened. Clear the retirement guard only after its runtime lookup
+            # is ready, so no frame can arrive before the connection resolves.
+            self._lwd_removed_connections.discard(connection.connection_id)
+            cloud_id = connection.connection_id.cloud_id
+            assert isinstance(cloud_id, int)
             plane.add_link(
                 make_zmq_path("tcp", connection.cloud.addr, connection.cloud.ctrl_port),
                 connection.connection_id,
-                len(
-                    increment.new_topology.instance(
-                        "cloud", connection.connection_id.cloud_id
-                    ).dp
-                ),
+                len(increment.new_topology.instance("cloud", cloud_id).dp),
             )
             lwd_logger.error(
                 "[LWD] topology increment applied (control plane): "
@@ -424,6 +479,110 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             time.monotonic() - started,
         )
 
+    def _lwd_apply_topology_decrement(
+        self, decrement: LwdTopologyDecrement
+    ) -> str | None:
+        """Kill-first scale-in, the edge half: retire every connection to
+        a REMOVED CLOUD this engine serves. Liveness already did the
+        reversible work at the silence verdict (data-plane teardown,
+        routing/probe exclusion, in-flight abort); this chain makes the
+        removal PERMANENT, and every step assumes the aliveness gate
+        passed — no in-flight traffic anywhere below. The order matters:
+        the control-plane link retires LAST, because until its handshake
+        is gone a restarted member could still re-register. Idempotent per
+        connection; returns the refusal reason, or None once every
+        removal retired (the base then advances the diff baseline)."""
+        plane = self._lwd_control_plane
+        assert isinstance(plane, LwdEdgeControlPlane)
+        scene = self.lwd_config.topology.deployment.scene
+        mine: list[LwdDPConnection] = []
+        for connection in decrement.removed_connections:
+            # The same ownership filter as the increment hook: in
+            # lwd_cluster each edge engine serves only its own instance's
+            # connections; in edge_share the shared engine owns every
+            # logical edge. Only CLOUD removals retire here — the removed
+            # EDGE side of a decrement belongs to engines that are gone.
+            if (
+                scene == "lwd_cluster"
+                and connection.connection_id.edge_id != self.lwd_config.instance_id
+            ):
+                continue
+            if connection.connection_id.cloud_id not in decrement.removed_cloud_ids:
+                continue
+            mine.append(connection)
+        # Only the frozen, published verdict proves the sweep's teardown and
+        # in-flight side effects completed. Live staleness alone is insufficient
+        # and would race active requests through the retirement steps below.
+        alive = sorted(
+            {
+                connection.connection_id.cloud_id
+                for connection in mine
+                if connection.connection_id
+                not in self._lwd_heartbeat.frozen_silent_routes()
+                and connection.connection_id not in self._lwd_removed_connections
+            }
+        )
+        if alive:
+            return (
+                f"instance removed: cloud(s) {alive} not silent yet "
+                f"(kill the member first, wait ~{LWD_HELLO_SILENT_S:.0f}s, "
+                "then replace the file again); serving continues on the "
+                "realized plan"
+            )
+        for connection in mine:
+            cid = connection.connection_id
+            key = (cid.cloud_id, cid.dp_idx)
+            # Install the drop guard before touching any account: asynchronous
+            # frames must not recreate state or hit a half-retired connection.
+            self._lwd_removed_connections.add(cid)
+            manager = self._lwd_probe_manager
+            if isinstance(manager, LwdEdgeProbeManager):
+                probe_requests = manager.unregister_connection(cid)
+            else:
+                manager.unregister_connection(cid)
+                probe_requests = []
+            # A frozen sweep only starts failure containment; it does not prove
+            # every request aborted. Settle them explicitly before removing the
+            # scheduler account and the future-harvest bookkeeping.
+            request_ids = set(self.scheduler.lwd_connection_request_ids(cid))
+            for request in probe_requests:
+                if request.request_id not in request_ids:
+                    self._lwd_abort_internally(request)
+            if request_ids:
+                self.abort_requests(sorted(request_ids))
+            # (a) Scheduler books first: no new request may route, score
+            # or seat on the retiring connection once its account is gone.
+            self.scheduler.lwd_remove_connection(cid)
+            # (b) Engine registries: the adopted peer, its limits and its
+            # coordination client (planned and runtime-added members
+            # alike — the runtime pops are no-ops for planned ones).
+            self._lwd_clouds.pop(cid, None)
+            self._lwd_cloud_params.pop(cid, None)
+            client = self._lwd_coord_clients.pop(cid, None)
+            if client is not None:
+                client.shutdown()
+            self._lwd_runtime_connections.pop(key, None)
+            self._lwd_serviceable_connections.discard(key)
+            # (d) Liveness accounts: the silence verdict's cached ids
+            # leave every subscriber with the fresh verdict `forget`
+            # emits — the exclusion must not outlive the connection.
+            self._lwd_heartbeat.forget(cid)
+            # (e) The data plane, permanently: the silence verdict already
+            # tore the links down for a returning peer; this unregisters
+            # the IOs and stops the reconnect supervisor — a removed
+            # member is not awaited, and the retry noise ends here.
+            notify_data_plane_removed(connection)
+            # (f) The control plane, last: with the handshake gone the
+            # periodic HELLO stops and a restarted member cannot
+            # re-register — the removal is permanent from here on.
+            plane.remove_link(cid)
+            lwd_logger.error(
+                "[LWD] connection %s retired (cloud removed from the plan; "
+                "registries purged, data plane shut down, HELLO stopped)",
+                cid,
+            )
+        return None
+
     def _lwd_embed_queue_has_capacity(self) -> bool:
         if self.lwd_config.topology.is_host_comm:
             return True
@@ -501,6 +660,18 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             == (peer.instance_id, peer.dp_rank)
         ).connection_id
 
+    def _lwd_peer_removed(self, peer: LwdPeer) -> bool:
+        """True when any connection to this (cloud, dp) was retired by
+        an applied shrink verdict. Keyed by the peer's (cloud, dp) pair,
+        not the full connection id: the planned-set fallback in
+        `_lwd_connection_of` would otherwise resolve a retired member —
+        the set is the one place that knows the member left the plan."""
+        return any(
+            connection_id.cloud_id == peer.instance_id
+            and connection_id.dp_idx == peer.dp_rank
+            for connection_id in tuple(self._lwd_removed_connections)
+        )
+
     def _lwd_dispatch_message(
         self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
     ) -> bool:
@@ -510,7 +681,20 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         activity evidence in the heartbeat monitor, so a cloud that is
         answering requests is never judged dead because its heartbeat was
         delayed."""
-        if (peer.instance_id, peer.dp_rank) in self._lwd_draining_connections:
+        if (peer.instance_id, peer.dp_rank) in (
+            getattr(self, "_lwd_draining_connections", None) or ()
+        ):
+            return True
+        if self._lwd_removed_connections and self._lwd_peer_removed(peer):
+            # A frame from a member the shrink verdict retired: the
+            # control-plane link is gone, so this is a closed-socket
+            # straggler at worst. Drop it — the member left the plan for
+            # good, and none of the ledgers below exist for it anymore.
+            lwd_logger.warning(
+                "[edge] drop frame %r from retired cloud %s (removed from the plan)",
+                type(msg).__name__,
+                peer,
+            )
             return True
         if isinstance(msg, LwdCloudHeartbeat):
             self._lwd_heartbeat.note_activity(
@@ -766,6 +950,20 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _lwd_enqueue_request(self, request: Request) -> None:
         super().add_request(request)
 
+    def _lwd_on_control_io_tick(self) -> None:
+        """Control-plane IO thread, ~100ms: queue ONE sweep tick when the
+        monitor says a silence verdict is due and none is queued. The
+        step head only sweeps while the engine works, so without this
+        driver an idle edge would never judge a killed cloud — the
+        live-staleness gate still protects the first request, but the
+        verdict, its logs and the teardown would wait for traffic."""
+        if self._lwd_sweep_tick_queued or not self._lwd_heartbeat.pending_silence():
+            return
+        self._lwd_sweep_tick_queued = True
+        self.input_queue.put_nowait(
+            (EngineCoreRequestType.WAKEUP, _LWD_HEARTBEAT_SWEEP_TICK)
+        )
+
     def _handle_client_request(
         self, request_type: EngineCoreRequestType, request: Any
     ) -> None:
@@ -776,6 +974,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             return
         control = getattr(self, "_lwd_prefix_control", None)
         if control is not None and control.handle_client_request(request_type, request):
+            return
+        if request_type == EngineCoreRequestType.WAKEUP and isinstance(
+            request, _LwdHeartbeatSweepTick
+        ):
+            # Engine thread: run the sweep the idle engine would otherwise
+            # wait a step for. The flag clears BEFORE the sweep — a
+            # rate-limited sweep leaves the verdict pending and the IO
+            # thread re-queues on its next tick.
+            self._lwd_sweep_tick_queued = False
+            self._lwd_heartbeat.sweep()
             return
         if request_type == EngineCoreRequestType.WAKEUP and isinstance(
             request, LwdRefillNotify
@@ -865,6 +1073,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 )
                 speculative = False
             if speculative:
+                assert control is not None
                 # The cloud re-feeds bounded-replay rows before a hit; embed
                 # from there so both sides land on the same first row. The
                 # notify still carries the hit itself: the cloud's native
@@ -872,10 +1081,10 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 # cloud KV load that already carries the window skips its own
                 # rewind; the edge cannot see that here and those R rows go
                 # unconsumed.)
-                request.lwd_speculative_hit = hit
-                hit -= min(hit, control.replay_tokens)
-                request.lwd_speculative_prefix = True
-                request.lwd_speculative_start = hit
+                request.lwd_speculative_hit = hit  # type: ignore[attr-defined]
+                hit -= min(hit, control.replay_tokens or 0)
+                request.lwd_speculative_prefix = True  # type: ignore[attr-defined]
+                request.lwd_speculative_start = hit  # type: ignore[attr-defined]
             request.num_computed_tokens = hit
         self._lwd_admit_and_notify(request, preferred)
         if speculative or control is None or request.request_id not in control.pending:
@@ -915,6 +1124,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
 
     def _lwd_drain_probe_completions(self) -> None:
         for completion in self._lwd_probe_manager.drain():
+            touched = set(completion.failed_targets)
+            touched.update(
+                candidate.connection_id for candidate in completion.candidates
+            )
+            if completion.connection_id is not None:
+                touched.add(completion.connection_id)
+            if touched & self._lwd_removed_connections:
+                lwd_logger.warning(
+                    "[edge-probe] dropping completion for retired connection "
+                    "req=%s targets=%s",
+                    completion.request.request_id,
+                    sorted(touched & self._lwd_removed_connections),
+                )
+                self._lwd_abort_internally(completion.request)
+                continue
             if not completion.activated:
                 if not completion.candidates:
                     lwd_logger.warning(
@@ -929,9 +1153,13 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     )
                     for candidate in completion.candidates
                 }
-                target = self.scheduler.lwd_select_probe_target(
-                    completion.request, hits
-                )
+                try:
+                    target = self.scheduler.lwd_select_probe_target(
+                        completion.request, hits
+                    )
+                except RuntimeError:
+                    self._lwd_abort_internally(completion.request)
+                    continue
                 candidate = next(
                     (
                         item
@@ -1052,8 +1280,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         if not scoped:
             if unavailable_clouds:
                 return (
-                    "cloud unavailable (a cloud DP is draining or its "
-                    "data-plane build was refused or has not run)"
+                    "cloud unavailable (a cloud DP is draining, control plane "
+                    "only, or its data-plane build was refused or has not run)"
                 )
             return (
                 f"cloud unavailable (no adopted connection for edge "

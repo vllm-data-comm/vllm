@@ -102,6 +102,11 @@ class LwdControlListener(Protocol):
     def on_fatal(self, reason: str) -> None:
         """The IO thread crashed; the plane has stopped."""
 
+    def on_tick(self) -> None:
+        """One IO loop pass completed (~``_LWD_IO_POLL_TICK_MS`` cadence).
+        A periodic poll point for engine hooks; must neither block nor
+        raise."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class LwdControlPlaneSpec:
@@ -289,6 +294,14 @@ class _LwdPendingRemoval:
     done: threading.Event | None
 
 
+@dataclass(frozen=True)
+class _LwdPendingEdgeRemoval:
+    """One allowlist shrink plus current-session eviction for the IO thread."""
+
+    edge_id: int
+    done: threading.Event | None
+
+
 class LwdControlPlane(ABC):
     """Common IO thread, framing, outbound queue and shutdown.
 
@@ -441,6 +454,10 @@ class LwdControlPlane(ABC):
                 return
             self._drain_pending(transport, poller)
             self._on_tick(transport, time.monotonic())
+            # The engine-side periodic poll point: after the plane-role
+            # tick, so a role hook never runs behind the listener hook.
+            assert self._listener is not None
+            self._listener.on_tick()
             if lwd_observability.enabled:
                 lwd_observability.heartbeat("control_io", state="poll")
 
@@ -547,6 +564,13 @@ class LwdControlPlane(ABC):
         retried."""
         try:
             identity = self._outbound_identity(peer)
+            if identity is None:
+                # The edge resolves None when no link reaches the peer
+                # anymore (the connection was retired by a shrink
+                # verdict); the cloud raises instead. One code path for
+                # both: drop like unreachable, count once — never hold a
+                # payload for a member that left the plan.
+                raise LwdPeerUnreachableError(f"{peer} has no live link")
             if not transport.send(LwdFrameKind.PAYLOAD, payload, identity):
                 return False
         except LwdPeerUnreachableError as e:
@@ -657,6 +681,10 @@ class LwdEdgeControlPlane(LwdControlPlane):
             for index, connection_id in enumerate(self._connection_ids)
             if connection_id is not None
         }
+        self._link_connections = {
+            index: connection_id
+            for index, connection_id in enumerate(self._connection_ids)
+        }
         self._session_id = uuid.uuid4().hex
         self._handshakes: dict[LwdConnectionId, LwdEdgeHandshake] = {
             connection_id: LwdEdgeHandshake(
@@ -736,11 +764,30 @@ class LwdEdgeControlPlane(LwdControlPlane):
             ids = list(self._connection_ids)
             ids[index] = None
             self._connection_ids = tuple(ids)
+            self._link_connections.pop(index, None)
             link = transport.remove_link(index)
             if link is not None:
                 poller.unregister(link)
-        if handshake is not None and handshake.cloud is not None:
-            self._unregister_peer(handshake.cloud, "dynamic connection released")
+        if handshake is None and index is None:
+            if pending.done is not None:
+                pending.done.set()
+            return
+        peer = None if handshake is None else handshake.cloud
+        if peer is not None and not any(
+            candidate is not None
+            and candidate != connection_id
+            and (candidate.cloud_id, candidate.dp_idx)
+            == (connection_id.cloud_id, connection_id.dp_idx)
+            for candidate in self._connection_ids
+        ):
+            self._unregister_peer(peer, "connection retired")
+        lwd_logger.info(
+            "control plane %s: link %s retired (connection %s); the "
+            "periodic HELLO to this cloud stops",
+            self._label,
+            index,
+            connection_id,
+        )
         if pending.done is not None:
             pending.done.set()
 
@@ -761,11 +808,11 @@ class LwdEdgeControlPlane(LwdControlPlane):
             if pending.done is not None:
                 pending.done.set()
             return
-        index = len(self._connection_ids)
         registration = pending.registration
         session_id = (
             registration.session_id if registration is not None else self._session_id
         )
+        index = len(self._connection_ids)
         identity = lwd_edge_identity(
             pending.connection_id.edge_id,
             0 if registration is not None else pending.connection_id.dp_idx,
@@ -773,8 +820,10 @@ class LwdEdgeControlPlane(LwdControlPlane):
         )
         link = transport.open_link(self._ctx, pending.endpoint, identity)
         poller.register(link, zmq.POLLIN)
+        # Every link generation owns one slot, including a regrown id.
         self._endpoints = (*self._endpoints, pending.endpoint)
         self._connection_ids = (*self._connection_ids, pending.connection_id)
+        self._link_connections[index] = pending.connection_id
         self._link_indices[pending.connection_id] = index
         self._handshakes[pending.connection_id] = LwdEdgeHandshake(
             self._pending_hello(pending, session_id),
@@ -1003,8 +1052,10 @@ class LwdEdgeControlPlane(LwdControlPlane):
         if identity is None:
             return None
         try:
-            connection_id = self._connection_ids[int(identity)]
-        except (ValueError, IndexError):
+            connection_id = self._link_connections.get(int(identity))
+        except ValueError:
+            return None
+        if connection_id is None:
             return None
         if connection_id is None:
             return None
@@ -1079,6 +1130,9 @@ class LwdCloudControlPlane(LwdControlPlane):
             spec.expected_edge_ids,
             spec.runner_kind,
         )
+        self._pending_edge_removals: SimpleQueue[_LwdPendingEdgeRemoval] | None = (
+            None if isinstance(spec.instance_id, str) else SimpleQueue()
+        )
 
     def allow_edge(self, edge_id: int) -> None:
         with self._state_lock:
@@ -1096,6 +1150,50 @@ class LwdCloudControlPlane(LwdControlPlane):
     def stale_peers(self, timeout_s: float) -> tuple[LwdPeer, ...]:
         with self._state_lock:
             return self._handshake.stale_peers(timeout_s)
+
+    def disallow_edge(
+        self, edge_id: int, *, done: threading.Event | None = None
+    ) -> bool:
+        """Retire one edge id from the handshake allowlist (kill-first
+        scale-in, the mirror of allow_edge): a removed edge's next HELLO
+        bounces and a restarted member cannot re-register. Returns False
+        when the id is the last one in the set (an empty allowlist means
+        "every id allowed" — see the handshake) and the id stays; the
+        caller logs it."""
+        # Shrink the allowlist first so no new HELLO can win the race. The
+        # current session is retired by the IO thread, which owns its registry.
+        allowed = self._handshake.disallow_edge(edge_id)
+        if allowed:
+            pending = self._pending_edge_removals
+            assert pending is not None
+            pending.put(_LwdPendingEdgeRemoval(edge_id, done))
+        elif done is not None:
+            done.set()
+        return allowed
+
+    def is_peer_registered(self, peer: LwdPeer) -> bool:
+        return peer in self._registered_peers
+
+    def _drain_pending(
+        self, transport: LwdControlTransport, poller: zmq.Poller
+    ) -> None:
+        pending_queue = self._pending_edge_removals
+        if pending_queue is None:
+            return
+        while True:
+            try:
+                pending = pending_queue.get_nowait()
+            except QueueEmpty:
+                return
+            try:
+                peer = LwdPeer(pending.edge_id, self.spec.dp_rank)
+                if self._handshake.drop_peer(peer) is not None:
+                    self._unregister_peer(
+                        peer, "edge removed from the topology allowlist"
+                    )
+            finally:
+                if pending.done is not None:
+                    pending.done.set()
 
     def _create_transport(self) -> LwdControlTransport:
         return LwdCloudTransport(self.endpoint)

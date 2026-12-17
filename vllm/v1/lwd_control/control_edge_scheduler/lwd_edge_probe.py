@@ -75,6 +75,7 @@ class _InflightProbe:
     nonce: int
     edge_id: int | str
     media_items: tuple[_MediaIdentity, ...]
+    targets: frozenset[LwdConnectionId] = frozenset()
     future: Any = None
     connection_id: LwdConnectionId | None = None
     candidate: LwdProbeCandidate | None = None
@@ -92,7 +93,7 @@ class LwdEdgeProbeManager:
         self._done: queue.Queue[tuple[str, int, str, Any]] = queue.Queue()
         self._inflight: dict[str, _InflightProbe] = {}
         self._nonce = 0
-        self._clients: dict[tuple[int, int, int], LwdEdgePrefixClient] = {}
+        self._clients: dict[tuple[int | str, int, int], LwdEdgePrefixClient] = {}
         self._hash_sizes: dict[tuple[int | str, int], int] = {}
         self._processor_fingerprint: bytes | None = None
         self._tenant_key: bytes | None = None
@@ -135,7 +136,13 @@ class LwdEdgeProbeManager:
         self._targets.setdefault(connection_id, url.rstrip("/"))
         self._health.add_target((connection_id.cloud_id, connection_id.dp_idx))
 
-    def unregister_connection(self, connection_id: LwdConnectionId) -> None:
+    def unregister_connection(self, connection_id: LwdConnectionId) -> list[Any]:
+        """Kill-first scale-in: retire a connection's probe targeting — the
+        URL map and the health-rotation membership leave together, so a
+        removed member can neither be probed nor produce a routing
+        preference. Must run BEFORE the heartbeat forget: between the two,
+        the rotation's silence exclusion loses its verdict source and
+        fails open, re-admitting the dead target."""
         self._targets.pop(connection_id, None)
         key = (connection_id.cloud_id, connection_id.dp_idx)
         self._hash_sizes.pop(key, None)
@@ -143,6 +150,15 @@ class LwdEdgeProbeManager:
             if client_key[:2] == key:
                 self._clients.pop(client_key, None)
         self._health.remove_target(key)
+        affected = [
+            inflight.request
+            for inflight in getattr(self, "_inflight", {}).values()
+            if connection_id in inflight.targets
+            or inflight.connection_id == connection_id
+        ]
+        for request in affected:
+            self.abort(request.request_id)
+        return affected
 
     @property
     def enabled(self) -> bool:
@@ -258,7 +274,13 @@ class LwdEdgeProbeManager:
         self._nonce += 1
         nonce = self._nonce
         media_items = self._media_items(request)
-        inflight = _InflightProbe(request, nonce, edge_id, media_items)
+        inflight = _InflightProbe(
+            request,
+            nonce,
+            edge_id,
+            media_items,
+            targets=frozenset(targets),
+        )
         self._inflight[request.request_id] = inflight
         placement_only = not self._uses_prefix_hit(request)
 

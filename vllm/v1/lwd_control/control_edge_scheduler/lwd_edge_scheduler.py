@@ -230,6 +230,32 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             self._lwd_accounts[connection_id] = LwdCloudDpAccount(connection_id)
         self._lwd_aborted_req_ids.setdefault(connection_id, [])
 
+    def lwd_remove_connection(self, connection_id: LwdConnectionId) -> None:
+        """Retire one connection's bookkeeping (a shrink verdict): the
+        mirror of the seeding pair around it — the DP account and the
+        abort list drop, and the connection leaves the routing candidates
+        (narrowing `max_num_running_reqs` with the tuple). The remaining
+        connections' tuple positions may shift; those positions are
+        round-robin seats, not identities. Idempotent. The caller aborts
+        every request routed here before dropping these books."""
+        self._lwd_accounts.pop(connection_id, None)
+        self._lwd_aborted_req_ids.pop(connection_id, None)
+        if connection_id in self._lwd_connections:
+            self._lwd_connections = tuple(
+                candidate
+                for candidate in self._lwd_connections
+                if candidate != connection_id
+            )
+            self._lwd_resize_seat_pool()
+
+    def lwd_connection_request_ids(self, connection_id: LwdConnectionId) -> list[str]:
+        """Active requests routed to one connection, before its account drops."""
+        return sorted(
+            request_id
+            for request_id, route in self._lwd_route.items()
+            if route == connection_id
+        )
+
     def lwd_update_silent_routes(self, silent: frozenset[LwdConnectionId]) -> None:
         """Engine thread: the liveness sweep's frozen verdict (a cloud DP
         went silent, or its heartbeat resumed). One atomic frozenset swap;
@@ -275,7 +301,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         if any(route == connection_id for route, _ in self.unembed_notify_queue):
             return False
         return not any(
-            output.lwd_batch.batch_meta.connection_id == connection_id
+            (lwd_batch := output.lwd_batch) is not None
+            and (batch_meta := lwd_batch.batch_meta) is not None
+            and batch_meta.connection_id == connection_id
             for output in self._lwd_pending_refills
         )
 
@@ -581,6 +609,18 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         for connection_id, watermark in watermarks.items():
             account = self._lwd_accounts.get(connection_id)
             if account is None:
+                # A retired connection's last report: the worker's UP-send
+                # books clear with the data-plane retirement, but a report
+                # built before it can still carry the id once, and the
+                # account is gone with the plan. Drop the watermark and the
+                # refill announcements waiting on the retired id — a
+                # KeyError here would kill the engine over a member that
+                # left it.
+                self._lwd_announced_refills = {
+                    key
+                    for key in getattr(self, "_lwd_announced_refills", set())
+                    if key[0] != connection_id
+                }
                 continue
             account.note_send_watermark(watermark)
             self._lwd_announced_refills = {
@@ -730,6 +770,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 # (both sides then idle: the edge gates every engine, the
                 # cloud has no work).
                 self._lwd_settle_request(request_id)
+                assert finish_reason is not None
                 self.finish_requests(
                     [request_id],
                     _LWD_FINISH_STATUS.get(
@@ -976,7 +1017,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             if request is None:
                 continue
             if not getattr(request, "lwd_first_range_announced", False):
-                request.lwd_first_range_announced = True
+                request.lwd_first_range_announced = True  # type: ignore[attr-defined]
                 # A refill held back until this first range can go out now.
                 self._lwd_flush_deferred_refill(request)
         account.register_batch(seqno, set(req_ids))
@@ -1114,6 +1155,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             )
             return SchedulerOutput.make_empty()
 
+        assert isinstance(meta, LwdEmbedBatch)
         start = meta.prompt_offsets[0]
         item = LwdRangeItem(
             request_id=request_id,
@@ -1158,6 +1200,8 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         for request_id, num_tokens in scheduled.items():
             request = self.requests.get(request_id)
             if request is None:
+                continue
+            if request.prompt_token_ids is None:
                 continue
             # _update_after_schedule already advanced num_computed
             # optimistically; the start offset must step back by this
@@ -1291,6 +1335,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 f"(request {request.request_id})"
             )
         sp = request.sampling_params
+        assert sp is not None, "admission requires sampling parameters"
         unsupported = [
             name
             for name, value in (
@@ -1330,7 +1375,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 f"(request {request.request_id})"
             )
         mm_config = self.vllm_config.model_config.multimodal_config
-        if mm_config.is_multimodal_pruning_enabled():
+        if mm_config is not None and mm_config.is_multimodal_pruning_enabled():
             raise ValueError(
                 "[LWD] prefill-only mode does not support multimodal "
                 f"pruning (EVS) (request {request.request_id})"
@@ -1360,5 +1405,5 @@ def lwd_build_unembed_batch(
             connection_id=dp_idx,
         ),
     )
-    scheduler_output.lwd_c2e_notify = [notify]
+    scheduler_output.lwd_c2e_notify = [notify]  # type: ignore[attr-defined]
     return scheduler_output

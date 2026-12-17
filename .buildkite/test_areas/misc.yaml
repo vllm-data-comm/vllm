@@ -310,8 +310,16 @@ steps:
     - vllm/v1/lwd_control/control_cloud_scheduler/lwd_prefix_cache.py
     - vllm/v1/lwd_control/control_cloud_scheduler/prefix/lwd_probe_responder.py
     - vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py
+    - vllm/v1/lwd_control/control_edge_scheduler/lwd_cloud_health.py
     - vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_prefix_control.py
+    - vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_probe.py
     - vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py
+    - vllm/v1/lwd_control/control_edge_scheduler/lwd_heartbeat.py
+    - vllm/v1/lwd_control/lwd_comm/lwd_data_plane_hooks.py
+    - vllm/config/lwd/topology.py
+    - vllm/distributed/lwd/lwd_data_plane.py
+    - vllm/distributed/lwd/host/lwd_host_channels.py
+    - vllm/v1/worker/lwd_edge/lwd_edge_execution.py
     - vllm/v1/lwd_control/control_edge_scheduler/lwd_probe_runtime.py
     - vllm/v1/worker/gpu/async_utils.py
     - vllm/v1/worker/gpu/lwd/
@@ -320,16 +328,24 @@ steps:
     - vllm/v1/worker/gpu/spec_decode/target_dependent_ar/speculator.py
     - tests/v1/lwd_control/conftest.py
     - tests/v1/lwd_comm/
+    - tests/v1/lwd_control/test_lwd_allowlist_shrink.py
     - tests/v1/lwd_control/test_lwd_cloud_arrival.py
+    - tests/v1/lwd_control/test_lwd_cloud_health.py
+    - tests/v1/lwd_control/test_lwd_control_plane_remove_link.py
     - tests/v1/lwd_control/test_lwd_control_plane_burst.py
     - tests/v1/lwd_control/test_lwd_ctrl_plane_qos.py
+    - tests/v1/lwd_control/test_lwd_edge_idle_sweep.py
     - tests/v1/lwd_control/test_lwd_edge_seat_billing.py
+    - tests/v1/lwd_control/test_lwd_edge_scheduler.py
     - tests/v1/lwd_comm/test_lwd_event_contract.py
     - tests/v1/lwd_control/test_lwd_edge_speculative_prefix.py
     - tests/v1/lwd_control/test_lwd_handshake.py
+    - tests/v1/lwd_control/test_lwd_handshake_disallow.py
+    - tests/v1/lwd_control/test_lwd_heartbeat.py
     - tests/v1/lwd_control/test_lwd_messages.py
     - tests/v1/lwd_control/test_lwd_probe_replica_hit.py
     - tests/v1/lwd_control/test_lwd_probe_responder.py
+    - tests/v1/lwd_control/test_lwd_topology_watch.py
     - tests/v1/worker/gpu/conftest.py
     - tests/v1/worker/gpu/lwd/
     - tests/v1/worker/gpu/test_async_utils.py
@@ -345,16 +361,24 @@ steps:
     - >-
       pytest -v -s
       v1/lwd_comm/test_ucx_shm.py
+      v1/lwd_control/test_lwd_allowlist_shrink.py
       v1/lwd_control/test_lwd_cloud_arrival.py
+      v1/lwd_control/test_lwd_cloud_health.py
+      v1/lwd_control/test_lwd_control_plane_remove_link.py
       v1/lwd_control/test_lwd_control_plane_burst.py
       v1/lwd_control/test_lwd_ctrl_plane_qos.py
+      v1/lwd_control/test_lwd_edge_idle_sweep.py
       v1/lwd_control/test_lwd_edge_seat_billing.py
+      v1/lwd_control/test_lwd_edge_scheduler.py
       v1/lwd_control/test_lwd_edge_speculative_prefix.py
       v1/lwd_control/test_lwd_handshake.py
+      v1/lwd_control/test_lwd_handshake_disallow.py
+      v1/lwd_control/test_lwd_heartbeat.py
       v1/lwd_control/test_lwd_messages.py
       v1/lwd_comm/test_lwd_event_contract.py
       v1/lwd_control/test_lwd_probe_replica_hit.py
       v1/lwd_control/test_lwd_probe_responder.py
+      v1/lwd_control/test_lwd_topology_watch.py
       v1/worker/gpu/lwd
       v1/worker/gpu/test_async_utils.py
       model_executor/models/lwd

@@ -17,7 +17,7 @@ _LWD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 def lwd_instance_identity(lwd_config: Any, client_index: int) -> LwdEdgeId:
-    if lwd_config.topology.dynamic_membership:
+    if getattr(lwd_config.topology, "dynamic_membership", False):
         name = lwd_config.instance.name
         assert name is not None
         return name

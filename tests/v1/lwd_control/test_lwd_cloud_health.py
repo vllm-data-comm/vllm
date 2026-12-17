@@ -92,6 +92,21 @@ def test_add_target_is_idempotent() -> None:
     assert [tracker.next() for _ in range(3)] == [(0, 0), (1, 0), (2, 0)]
 
 
+def test_late_probe_results_do_not_block_regrow() -> None:
+    target = (3, 0)
+    tracker = LwdCloudHealthTracker((target,))
+    tracker.remove_target(target)
+
+    tracker.record_failure(target, threshold=1)
+    tracker.record_success(target)
+    assert target not in tracker._failures
+
+    tracker.add_target(target)
+
+    assert tracker.targets == (target,)
+    assert tracker.candidates() == (target,)
+
+
 def test_added_target_can_cool_down_like_a_startup_target() -> None:
     tracker = LwdCloudHealthTracker(((0, 0),))
     tracker.add_target((1, 0))

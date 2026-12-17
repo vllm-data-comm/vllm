@@ -47,6 +47,9 @@ class _Recorder:
     def on_fatal(self, reason: str) -> None:
         self.fatal.append(reason)
 
+    def on_tick(self) -> None:
+        return None  # the periodic poll point; nothing to drive here
+
 
 def _cloud(dp_rank: int, port: int, dp_size: int) -> LwdCloudControlPlane:
     return LwdCloudControlPlane(
@@ -89,7 +92,7 @@ def test_edge_serves_every_cloud_dp_rank(monkeypatch: pytest.MonkeyPatch) -> Non
     try:
         peers = edge.wait_until_ready(_LWD_WAIT_S)
         connections = tuple(sorted(peers))
-        assert [connection.dp_rank for connection in connections] == [0, 1]
+        assert [connection.dp_idx for connection in connections] == [0, 1]
         assert [r.peers for r in recorders] == [[p] for p in peers.values()]
 
         cloud_touch = []

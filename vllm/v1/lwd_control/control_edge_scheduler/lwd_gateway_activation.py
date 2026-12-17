@@ -153,6 +153,7 @@ class LwdGatewayActivationManager:
             self._targets = (*self._targets, connection_id)
 
     def unregister_connection(self, connection_id: LwdConnectionId) -> None:
+        """Retire one connection from the visible target set."""
         self._targets = tuple(
             target for target in self._targets if target != connection_id
         )

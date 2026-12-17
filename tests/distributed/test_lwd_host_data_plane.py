@@ -20,7 +20,10 @@ from vllm.distributed.lwd.host.ucx_io import (
     LwdBaseUcxChannelIo,
     LwdBaseUcxChannelIoConfig,
 )
-from vllm.distributed.lwd.lwd_types import LwdChannelType
+from vllm.distributed.lwd.lwd_data_plane import LwdDataPlane
+from vllm.distributed.lwd.lwd_transfer_future import LwdTransferFuture
+from vllm.distributed.lwd.lwd_transfer_queue import LwdBaseTransferQueue
+from vllm.distributed.lwd.lwd_types import LwdChannelType, LwdTransferRequest
 
 
 class _Transport:
@@ -286,3 +289,114 @@ def test_runtime_cloud_build_reuses_the_shared_listener(
     assert lwd_host_channels._ALLOCATED_MB == 8
     assert lwd_host_channels.lwd_add_runtime_connection(connection) is True
     assert len(created) == 2
+
+
+def test_cloud_io_retirement_retries_failures_and_returns_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = LwdDPConnection(
+        LwdConnectionId(1, 0, 0),
+        LwdDP(dp_idx=0, addr="10.0.0.2"),
+        LwdDP(dp_idx=0, addr="10.1.0.1", data_port=5560),
+    )
+    plan = lwd_host_channels.LwdHostLinkPlan(
+        role="cloud",
+        device="npu",
+        up_block_mb=1,
+        down_block_mb=1,
+        qos=LwdQosDataPlane(),
+        sidecar=True,
+    )
+
+    class _Io:
+        def __init__(self, fail_first: bool = False) -> None:
+            self.fail_first = fail_first
+            self.shutdown_calls = 0
+
+        def force_teardown(self, reason: str) -> None:
+            if self.fail_first:
+                self.fail_first = False
+                raise RuntimeError("temporary teardown failure")
+
+        def shutdown(self) -> None:
+            self.shutdown_calls += 1
+
+    good = _Io()
+    retry = _Io(fail_first=True)
+    good_key = (1, 0, 0, LwdChannelType.UP, "recv")
+    retry_key = (1, 0, 0, LwdChannelType.DOWN, "send")
+    monkeypatch.setattr(lwd_host_channels, "_CACHED_PLAN", plan)
+    monkeypatch.setattr(
+        lwd_host_channels,
+        "_UCX_IOS",
+        {good_key: good, retry_key: retry},
+    )
+    monkeypatch.setattr(lwd_host_channels, "_UCX_CHANNELS_INITIALIZED", True)
+    monkeypatch.setattr(lwd_host_channels, "_ALLOCATED_MB", 8)
+
+    with pytest.raises(RuntimeError, match="failed to retire"):
+        lwd_host_channels.lwd_retire_cloud_connection(connection)
+
+    assert good_key not in lwd_host_channels._UCX_IOS
+    assert retry_key in lwd_host_channels._UCX_IOS
+    assert lwd_host_channels._ALLOCATED_MB == 4
+    assert lwd_host_channels.lwd_retire_cloud_connection(connection) is True
+    assert not lwd_host_channels._UCX_IOS
+    assert lwd_host_channels._ALLOCATED_MB == 0
+
+
+def test_retire_uninitialized_channels_is_not_idempotent_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = LwdDPConnection(
+        LwdConnectionId(1, 0, 0),
+        LwdDP(dp_idx=0, addr="10.0.0.2"),
+        LwdDP(dp_idx=0, addr="10.1.0.1", data_port=5560),
+    )
+    monkeypatch.setattr(lwd_host_channels, "_CACHED_PLAN", None)
+    monkeypatch.setattr(lwd_host_channels, "_UCX_CHANNELS_INITIALIZED", False)
+
+    with pytest.raises(RuntimeError, match="host channels are not initialized"):
+        lwd_host_channels.lwd_retire_cloud_connection(connection)
+
+
+def test_remove_connection_allows_regrow_from_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_Queue] = []
+
+    class _Queue(LwdBaseTransferQueue):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.executed: list[int] = []
+            created.append(self)
+
+        def _execute(self, request, predecessor, into):
+            self.executed.append(request.seqno)
+            if into is not None:
+                return into
+            return LwdTransferFuture(request, [], None, tensor=request.tensor)
+
+    monkeypatch.setattr(
+        "vllm.distributed.lwd.lwd_data_plane._queue_factory",
+        lambda *args: _Queue(*args),
+    )
+    plane = LwdDataPlane()
+    connection = LwdConnectionId(7, 3, 0)
+    request = LwdTransferRequest(
+        channel=LwdChannelType.UP,
+        op="send",
+        num_elements=4,
+        seqno=0,
+        tensor=torch.ones(4),
+        edge_id=connection.edge_id,
+        cloud_id=connection.cloud_id,
+        dp_idx=connection.dp_idx,
+    )
+
+    plane.submit_send(request)
+    plane.remove_connection(connection)
+    future = plane.submit_send(request)
+
+    assert future.result().tensor is not None
+    assert [queue.executed for queue in created] == [[0], [0]]
