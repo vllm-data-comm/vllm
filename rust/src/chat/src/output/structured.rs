@@ -58,22 +58,21 @@ struct StructuredEventState {
     open_tool_call: Option<OpenToolCall>,
     /// Next OpenAI-compatible tool-call ordinal.
     next_tool_call_index: usize,
-    /// Maximum number of tool calls surfaced northbound, or `None` for no
-    /// limit. Later parsed calls are suppressed.
-    max_tool_calls: Option<usize>,
+    /// Whether more than one tool call may be surfaced northbound.
+    parallel_tool_calls: bool,
     /// Whether the current tool-call parse is being suppressed.
     suppressing_tool_call: bool,
 }
 
 impl StructuredEventState {
     /// Create one fresh assembly state for a new streamed response.
-    fn new(max_tool_calls: Option<usize>) -> Self {
+    fn new(parallel_tool_calls: bool) -> Self {
         Self {
             message: AssistantMessage::default(),
             open_text_block: None,
             open_tool_call: None,
             next_tool_call_index: 0,
-            max_tool_calls,
+            parallel_tool_calls,
             suppressing_tool_call: false,
         }
     }
@@ -111,7 +110,7 @@ impl StructuredEventState {
 
         let index = self.next_tool_call_index;
         self.next_tool_call_index += 1;
-        if self.max_tool_calls.is_some_and(|max| index >= max) {
+        if !self.parallel_tool_calls && index >= 1 {
             self.suppressing_tool_call = true;
             return Ok(events);
         }
@@ -268,12 +267,12 @@ impl StructuredEventState {
 #[try_stream]
 pub(crate) async fn structured_chat_event_stream(
     stream: impl AssistantEventStream,
-    max_tool_calls: Option<usize>,
+    parallel_tool_calls: bool,
     mut y: TryYielder<ChatEvent, Error>,
 ) -> Result<()> {
     pin_mut!(stream);
 
-    let mut state = StructuredEventState::new(max_tool_calls);
+    let mut state = StructuredEventState::new(parallel_tool_calls);
 
     while let Some(event) = stream.next().await.transpose()? {
         match event {
@@ -369,7 +368,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, None)
+        let events = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -425,7 +424,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, None)
+        let events = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -479,7 +478,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, None)
+        let events = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -533,7 +532,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, None)
+        let events = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -561,7 +560,7 @@ mod tests {
             delta: "{}".to_string(),
         })]);
 
-        let err = structured_chat_event_stream(events, None)
+        let err = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -602,7 +601,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, Some(1))
+        let events = structured_chat_event_stream(events, false)
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -654,7 +653,7 @@ mod tests {
             }),
         ]);
 
-        let events = structured_chat_event_stream(events, None)
+        let events = structured_chat_event_stream(events, true)
             .collect::<Vec<_>>()
             .await
             .into_iter()
