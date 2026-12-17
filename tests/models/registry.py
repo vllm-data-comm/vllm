@@ -1383,12 +1383,7 @@ _MULTIMODAL_EXAMPLE_MODELS = {
         },
     ),
     "SmolVLMForConditionalGeneration": _HfExamplesInfo(
-        "HuggingFaceTB/SmolVLM2-2.2B-Instruct",
-        max_transformers_version="5.19",
-        transformers_version_reason={
-            "hf": "HF SmolVLM inputs_merger splits image features by patch_size in "
-            "5.20, fixed by https://github.com/huggingface/transformers/pull/49725"
-        },
+        "HuggingFaceTB/SmolVLM2-2.2B-Instruct"
     ),
     "Step3VLForConditionalGeneration": _HfExamplesInfo(
         "stepfun-ai/step3",
