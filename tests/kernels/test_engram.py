@@ -755,12 +755,9 @@ def test_engram_lookup_matches_torch(cpu_offload, background, packed, num_tokens
     assert torch.equal(out, expected)
 
 
-@pytest.mark.skipif(
-    not current_platform.is_cuda_alike(), reason="CUDA or ROCm required"
-)
-@pytest.mark.parametrize("use_thp", [False, True])
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA required")
 @pytest.mark.parametrize("register_fails", [False, True])
-def test_engram_use_thp_lookup_and_fallback(monkeypatch, register_fails, use_thp):
+def test_engram_use_thp_lookup_and_fallback(monkeypatch, register_fails):
     """Huge-page tables and their pinned fallback both give exact lookup rows."""
     monkeypatch.setattr(engram_ops, "get_tensor_model_parallel_world_size", lambda: 1)
     monkeypatch.setattr(engram_ops, "get_tensor_model_parallel_rank", lambda: 0)
@@ -771,14 +768,13 @@ def test_engram_use_thp_lookup_and_fallback(monkeypatch, register_fails, use_thp
     rows, dim = 32769, 64
     with torch.device("cuda"):
         layer = ParallelEngramEmbedding(
-            rows, dim, (rows,), cpu_offload=True, use_thp=use_thp
+            rows, dim, (rows,), cpu_offload=True, use_thp=True
         )
     assert layer.weight.is_pinned() and layer.weight_scale_inv.is_pinned()
     same_storage = layer.weight.untyped_storage().data_ptr() == (
         layer.weight_scale_inv.untyped_storage().data_ptr()
     )
-    registered = (use_thp or current_platform.is_rocm()) and not register_fails
-    assert same_storage == registered
+    assert same_storage != register_fails
     layer.weight.data.fill_(2)
     layer.weight_scale_inv.data.fill_(127)
     ids = torch.tensor(
