@@ -23,10 +23,9 @@ steps:
       depends_on:
       - image-build-amd
 
-- label: ":nvidia: (H200 MIG 35GB) Language Models (Extra Standard)"
+- label: ":nvidia: (H200 MIG 35GB) Language Models (Extra Standard) Shard %N"
   device: h200_35gb
   key: language-models-tests-extra-standard
-  automatic_shard: true
   timeout_in_minutes: 40
   source_file_dependencies:
   - vllm/model_executor/models/
@@ -37,11 +36,11 @@ steps:
     # Shard slow subset of standard language models tests. Only run when model
     # source is modified, or when specified test files are modified
     - pip freeze | grep -E 'torch'
-    - pytest -v -s models/language -m 'core_model and slow_test'
+    - pytest -v -s models/language -m 'core_model and slow_test' --num-shards=$$BUILDKITE_PARALLEL_JOB_COUNT --shard-id=$$BUILDKITE_PARALLEL_JOB
+  parallelism: 2
   mirror:
     amd:
-      label: ":amd: (MI355 DPX) Language Models (Extra Standard)"
-      automatic_shard: true
+      label: ":amd: (MI355 DPX) Language Models (Extra Standard) Shard %N"
       dind: false
       device: mi355_dpx
       timeout_in_minutes: 40
