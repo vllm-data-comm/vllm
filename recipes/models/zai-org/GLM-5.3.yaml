@@ -150,7 +150,7 @@ variants:
           - "w2_weight"
           - "--load-format"
           - "fastsafetensors"
-          - "--disable-flashinfer-autotune"
+          - "--no-enable-flashinfer-autotune"
           - "--moe-backend"
           - "flashinfer_trtllm"
   w4a8:
