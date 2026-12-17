@@ -80,17 +80,13 @@ class ExpertInfo:
 
 
 PREPARE_FINALIZE_INFO: dict[
-    type[mk.FusedMoEPrepareAndFinalizeModular], PrepareFinalizeInfo
+    mk.FusedMoEPrepareAndFinalizeModular, PrepareFinalizeInfo
 ] = {}
-EXPERT_INFO: dict[type[mk.FusedMoEExpertsModular], ExpertInfo] = {}
-MK_ALL_PREPARE_FINALIZE_TYPES: list[type[mk.FusedMoEPrepareAndFinalizeModular]] = []
-MK_MULTI_GPU_PREPARE_FINALIZE_TYPES: list[
-    type[mk.FusedMoEPrepareAndFinalizeModular]
-] = []
-MK_SINGLE_GPU_PREPARE_FINALIZE_TYPES: list[
-    type[mk.FusedMoEPrepareAndFinalizeModular]
-] = []
-MK_FUSED_EXPERT_TYPES: list[type[mk.FusedMoEExpertsModular]] = []
+EXPERT_INFO: dict[mk.FusedMoEExpertsModular, ExpertInfo] = {}
+MK_ALL_PREPARE_FINALIZE_TYPES: list[mk.FusedMoEPrepareAndFinalizeModular] = []
+MK_MULTI_GPU_PREPARE_FINALIZE_TYPES: list[mk.FusedMoEPrepareAndFinalizeModular] = []
+MK_SINGLE_GPU_PREPARE_FINALIZE_TYPES: list[mk.FusedMoEPrepareAndFinalizeModular] = []
+MK_FUSED_EXPERT_TYPES: list[mk.FusedMoEExpertsModular] = []
 
 standard_format = mk.FusedMoEActivationFormat.Standard
 batched_format = mk.FusedMoEActivationFormat.BatchedExperts
@@ -283,9 +279,8 @@ if has_flashinfer_cutlass_fused_moe() and current_platform.has_device_capability
         # Note: this is a hack to get it to run for now
     )
 else:
-    # None sentinels stand in for the class names when the backend is unavailable.
     FlashInferCutlassMoEPrepareAndFinalize = None
-    FlashInferExperts = None  # type: ignore[misc]
+    FlashInferExperts = None
 
 if (
     has_flashinfer_nvlink_one_sided()
@@ -357,12 +352,11 @@ if has_aiter():
             needs_aiter=True,
         )
 else:
-    # None sentinels stand in for the class names when the backend is unavailable.
-    AiterUnquantizedExperts = None  # type: ignore[misc]
-    AiterFp8BlockExperts = None  # type: ignore[misc]
-    AiterFp8TensorExperts = None  # type: ignore[misc]
-    AiterFp8ChannelExperts = None  # type: ignore[misc]
-    AiterMxfp4Experts = None  # type: ignore[misc]
+    AiterUnquantizedExperts = None
+    AiterFp8BlockExperts = None
+    AiterFp8TensorExperts = None
+    AiterFp8ChannelExperts = None
+    AiterMxfp4Experts = None
 
 if has_deep_gemm() and is_deep_gemm_supported():
     register_experts(
@@ -409,9 +403,8 @@ if cutlass_fp8_supported():
         blocked_quantization_support=False,
     )
 else:
-    # None sentinels stand in for the class names when the backend is unavailable.
-    CutlassBatchedExpertsFp8 = None  # type: ignore[misc]
-    CutlassExpertsFp8 = None  # type: ignore[misc]
+    CutlassBatchedExpertsFp8 = None
+    CutlassExpertsFp8 = None
 
 if cutlass_fp4_supported():
     from vllm.model_executor.layers.fused_moe.experts.cutlass_moe import (
@@ -425,8 +418,7 @@ if cutlass_fp4_supported():
         blocked_quantization_support=True,
     )
 else:
-    # None sentinels stand in for the class names when the backend is unavailable.
-    CutlassExpertsFp4 = None  # type: ignore[misc]
+    CutlassExpertsFp4 = None
 
 MK_QUANT_CONFIGS: list[TestMoEQuantConfig | None] = [
     None,
@@ -502,7 +494,7 @@ if has_aiter():
 
 
 def make_fused_experts(
-    fused_experts_type: type[mk.FusedMoEExpertsModular],
+    fused_experts_type: mk.FusedMoEExpertsModular,
     moe: FusedMoEConfig,
     quant_config: FusedMoEQuantConfig,
     num_dispatchers: int,

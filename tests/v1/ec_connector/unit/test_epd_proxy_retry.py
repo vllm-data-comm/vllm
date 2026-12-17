@@ -575,7 +575,6 @@ def test_video_audio_fallback(proxy, monkeypatch, no_rewrite, transfer):
     import copy
 
     from vllm.distributed.ec_transfer.ec_connector.utils import collect_ec_item_metadata
-    from vllm.multimodal.inputs import MultiModalFeatureSpec, PlaceholderRange
 
     video = {"type": "video_url", "video_url": {"url": "video-with-audio"}}
     images = [{"type": "image_url", "image_url": {"url": key}} for key in ("A", "B")]
@@ -587,12 +586,7 @@ def test_video_audio_fallback(proxy, monkeypatch, no_rewrite, transfer):
     # Collector indices describe two processed features from one video item.
     video_metadata = collect_ec_item_metadata(
         [
-            MultiModalFeatureSpec(
-                data=None,
-                modality=key,
-                identifier=key,
-                mm_position=PlaceholderRange(offset=0, length=0),
-            )
+            SimpleNamespace(identifier=key, modality=key, data=None)
             for key in ("video", "audio")
         ],
         SimpleNamespace(fields_for=lambda _: set()),

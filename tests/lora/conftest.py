@@ -77,7 +77,7 @@ def dist_init():
 
 
 class DummyLoRAModel(nn.Sequential, SupportsLoRA):
-    embedding_modules = {"lm_head": "lm_head"}
+    pass
 
 
 @pytest.fixture
@@ -108,6 +108,7 @@ def dummy_model(default_vllm_config) -> nn.Module:
         )
     )
     model.config = MagicMock()
+    model.embedding_modules = {"lm_head": "lm_head"}
     model.unpadded_vocab_size = 32064
     return model
 
@@ -146,6 +147,7 @@ def dummy_model_gate_up(default_vllm_config) -> nn.Module:
             "up_proj",
         ],
     }
+    model.embedding_modules = {"lm_head": "lm_head"}
     model.unpadded_vocab_size = 32064
 
     return model
