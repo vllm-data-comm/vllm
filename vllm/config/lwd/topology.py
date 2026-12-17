@@ -134,6 +134,13 @@ class LwdHostDataPlane:
     match."""
 
 
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class LwdHixlDataPlane:
+    """Capacity of one automatically created HIXL endpoint."""
+
+    max_peers_per_endpoint: LwdCount = 8
+
+
 LWD_API_BIND_BASE_PORT_DEFAULT = 61000
 """Default ``deployment.api_bind_base_port``: the reserved edge_share
 engine IO band then occupies [61000, 61015]."""
@@ -188,8 +195,9 @@ class LwdDeployment:
     clouds_num: Annotated[int, Field(strict=True, ge=0)] = 0
     dynamic_membership: StrictBool = False
     hccl_world_size: LwdCount | None = None
-    data_plane_comm: Literal["device", "host"] = "device"
+    data_plane_comm: Literal["device", "host", "hixl"] = "device"
     data_plane_host: LwdHostDataPlane | None = None
+    data_plane_hixl: LwdHixlDataPlane | None = None
     api_bind_base_port: Annotated[int, Field(strict=True, ge=1024, le=65520)] = (
         LWD_API_BIND_BASE_PORT_DEFAULT
     )
@@ -204,15 +212,34 @@ class LwdDeployment:
                 "[LWD] deployment.api_bind_base_port is an edge_share "
                 f"setting and must not be configured for scene={self.scene!r}"
             )
-        if self.dynamic_membership and (
-            self.scene != "lwd_cluster"
-            or self.data_plane_comm != "host"
-            or self.data_plane_host is None
-            or self.data_plane_host.deployment != "in_process"
+        if self.data_plane_comm != "hixl" and self.data_plane_hixl is not None:
+            raise ValueError("[LWD] data_plane_hixl requires data_plane_comm=hixl")
+        if self.data_plane_comm == "hixl":
+            if not self.dynamic_membership or self.data_plane_hixl is None:
+                raise ValueError(
+                    "[LWD] data_plane_comm=hixl requires dynamic_membership "
+                    "and data_plane_hixl"
+                )
+            if self.data_plane_host is not None:
+                raise ValueError(
+                    "[LWD] data_plane_host is host-comm-only and must be "
+                    "omitted when data_plane_comm=hixl"
+                )
+        if self.dynamic_membership and self.scene != "lwd_cluster":
+            raise ValueError("[LWD] dynamic_membership requires lwd_cluster")
+        if (
+            self.dynamic_membership
+            and self.data_plane_comm == "host"
+            and (
+                self.data_plane_host is None
+                or self.data_plane_host.deployment != "in_process"
+            )
         ):
             raise ValueError(
-                "[LWD] dynamic_membership requires lwd_cluster host in_process"
+                "[LWD] dynamic host membership requires in_process data_plane_host"
             )
+        if self.dynamic_membership and self.data_plane_comm == "device":
+            raise ValueError("[LWD] dynamic_membership requires host or hixl")
         if not self.dynamic_membership and (self.edges_num < 1 or self.clouds_num < 1):
             raise ValueError("[LWD] static deployment instance counts must be positive")
         return self
@@ -220,19 +247,19 @@ class LwdDeployment:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdQosDataPlane:
-    """QoS of the LWD data plane (host comm: injected into UCX at link
-    init, code-level, no env; device comm ignores these)."""
+    """QoS of the LWD data plane (host comm: UCX settings; HIXL comm:
+    RDMA settings; device comm ignores these)."""
 
     traffic_class: Annotated[int, Field(strict=True, ge=0, le=255)] | None = None
     """IB traffic-class byte, i.e. RoCEv2 ``DSCP << 2 | ECN`` (138 is DSCP
-    34 + ECN 2). None = UCX default (auto -> 106 for RoCEv2). Host comm
-    defaults it to 138. Effective QoS needs matching switch PFC/ETS policy,
+    34 + ECN 2). None = transport/OS default; Host defaults it to 138 and
+    HIXL to 136. Effective QoS needs matching switch PFC/ETS policy,
     usually paired with ``sl``; identical on both peers."""
 
     sl: Annotated[int, Field(strict=True, ge=0, le=15)] | None = None
-    """RoCEv2 Ethernet priority (PCP) / IB Service Level; None = UCX
-    default (0). Host comm defaults it to 4. Pair with ``traffic_class``;
-    identical on both peers."""
+    """RoCEv2 Ethernet priority (PCP) / IB Service Level; None =
+    transport/OS default. Host and HIXL default it to 4. Pair with
+    ``traffic_class``; identical on both peers."""
 
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
@@ -241,7 +268,7 @@ class LwdQosCtrlPlane:
 
     dscp: Annotated[int, Field(strict=True, ge=0, le=63)] | None = None
     """DSCP mark for control-plane traffic (48 = CS6); None = leave
-    sockets unmarked (OS default). Host comm defaults it to 48. Identical
+    sockets unmarked (OS default). Host and HIXL default it to 48. Identical
     on both peers."""
 
 
@@ -249,36 +276,36 @@ class LwdQosCtrlPlane:
 class LwdQoS:
     """Cross-plane QoS policy of the deployment (top-level ``qos`` block).
 
-    With ``data_plane_comm: host`` the planes this block omits fall back to
-    the host policy below; device (HCCL) comm keeps them unset.
+    With ``data_plane_comm: host`` or ``hixl`` the planes this block omits
+    fall back to the corresponding policy below; device (HCCL) comm keeps
+    them unset.
     """
 
     data_plane: LwdQosDataPlane | None = None
     ctrl_plane: LwdQosCtrlPlane | None = None
 
 
-# QoS defaults of the host (RoCE) data plane, applied when the topology omits
-# ``qos`` or one of its planes: RoCE QoS is a contract with the switch
-# (PFC/ETS steer on DSCP + PCP), so the host plane ships one policy instead of
-# leaving each deployment to invent its own. Device (HCCL) comm keeps the
+# QoS defaults of the host (RoCE) and HIXL data planes, applied when the
+# topology omits ``qos`` or one of its planes. Device (HCCL) comm keeps the
 # historical behaviour, where nothing is marked.
 _HOST_QOS_TRAFFIC_CLASS = 138  # IB TC byte: DSCP 34 (AF41) << 2 | ECN 2
+_HIXL_QOS_TRAFFIC_CLASS = 136  # IB TC byte: DSCP 34 (AF41) << 2 | ECN 0
 _HOST_QOS_SL = 4  # RoCEv2 PCP / IB SL
 _HOST_QOS_CTRL_DSCP = 48  # CS6
 
 
-def _host_qos_defaults(qos: LwdQoS | None) -> LwdQoS:
-    """Fill every qos plane the host topology left out.
+def _host_qos_defaults(
+    qos: LwdQoS | None, traffic_class: int = _HOST_QOS_TRAFFIC_CLASS
+) -> LwdQoS:
+    """Fill omitted QoS planes while preserving explicitly configured planes.
 
-    A plane that is present is kept as written: the operator owns it then,
-    so a None field inside it still means "leave it to UCX/the OS".
+    A None field inside a configured plane still means "leave it to the
+    transport/OS"; HIXL validates its required numeric values at runtime.
     """
     data_plane = qos.data_plane if qos is not None else None
     ctrl_plane = qos.ctrl_plane if qos is not None else None
     if data_plane is None:
-        data_plane = LwdQosDataPlane(
-            traffic_class=_HOST_QOS_TRAFFIC_CLASS, sl=_HOST_QOS_SL
-        )
+        data_plane = LwdQosDataPlane(traffic_class=traffic_class, sl=_HOST_QOS_SL)
     if ctrl_plane is None:
         ctrl_plane = LwdQosCtrlPlane(dscp=_HOST_QOS_CTRL_DSCP)
     return LwdQoS(data_plane=data_plane, ctrl_plane=ctrl_plane)
@@ -616,6 +643,10 @@ class LwdTopology:
         return self.deployment.data_plane_comm == "host"
 
     @property
+    def is_hixl_comm(self) -> bool:
+        return self.deployment.data_plane_comm == "hixl"
+
+    @property
     def dynamic_membership(self) -> bool:
         return self.deployment.dynamic_membership
 
@@ -672,13 +703,14 @@ class LwdTopology:
 
     @model_validator(mode="after")
     def fill_host_qos(self) -> "LwdTopology":
-        """Host comm ships one RoCE QoS policy: fill the planes it left out.
-
-        Runs during validation, so every construction path gets the defaults
-        and the digest snapshots the effective policy.
-        """
-        if self.is_host_comm:
-            object.__setattr__(self, "qos", _host_qos_defaults(self.qos))
+        """Fill omitted QoS planes for Host and HIXL, leaving HCCL unchanged."""
+        if self.is_host_comm or self.is_hixl_comm:
+            traffic_class = (
+                _HIXL_QOS_TRAFFIC_CLASS
+                if self.is_hixl_comm
+                else _HOST_QOS_TRAFFIC_CLASS
+            )
+            object.__setattr__(self, "qos", _host_qos_defaults(self.qos, traffic_class))
         return self
 
     def _validate_instance_ids(self) -> None:
@@ -758,7 +790,7 @@ class LwdTopology:
             any(dp.ranks for dp in self.dp)
             or self.deployment.hccl_world_size is not None
         ):
-            raise ValueError("[LWD] dynamic host deployment has no ranks")
+            raise ValueError("[LWD] dynamic host/hixl deployment has no ranks")
         cloud = any(
             dp.ctrl_port is not None
             or dp.data_port is not None
@@ -792,14 +824,55 @@ class LwdTopology:
                 port is not None for port in (dp.ctrl_port, dp.data_port, dp.coord_port)
             ):
                 raise ValueError("[LWD] dynamic edge DP must not listen")
+            if cloud and self.is_hixl_comm:
+                self.hixl_data_port(dp, dp.worker_count - 1)
         if cloud:
+            if self.is_hixl_comm:
+                self._validate_hixl_listener_bands()
             listeners = [
                 (dp.addr, port)
                 for dp in self.dp
-                for port in (dp.ctrl_port, dp.data_port, dp.coord_port)
+                for port in (dp.ctrl_port, dp.coord_port)
             ]
+            for dp in self.dp:
+                ports = range(dp.worker_count) if self.is_hixl_comm else (0,)
+                listeners.extend(
+                    (
+                        dp.addr,
+                        self.hixl_data_port(dp, rank)
+                        if self.is_hixl_comm
+                        else dp.data_port,
+                    )
+                    for rank in ports
+                )
             if len(set(listeners)) != len(listeners):
                 raise ValueError("[LWD] dynamic cloud listener ports must be unique")
+
+    def hixl_data_port(self, dp: LwdDP, tp_rank: int) -> int:
+        if not self.is_hixl_comm:
+            raise ValueError("[LWD] HIXL data ports require data_plane_comm=hixl")
+        if dp.data_port is None:
+            raise ValueError("[LWD] HIXL cloud DP requires data_port")
+        if type(tp_rank) is not int or not 0 <= tp_rank < dp.worker_count:
+            raise ValueError("[LWD] HIXL tp_rank is outside the DP worker range")
+        port = dp.data_port + tp_rank
+        if port > 65535:
+            raise ValueError("[LWD] HIXL listener port exceeds 65535")
+        return port
+
+    def _validate_hixl_listener_bands(self) -> None:
+        assert self.dp is not None
+        bands = sorted(
+            (dp.addr, dp.data_port, dp.data_port + dp.worker_count - 1)
+            for dp in self.dp
+            if dp.data_port is not None
+        )
+        for previous, current in zip(bands, bands[1:]):
+            if previous[0] == current[0] and current[1] <= previous[2]:
+                raise ValueError(
+                    f"[LWD] HIXL listener ranges overlap on {current[0]}: "
+                    f"{previous[1]}-{previous[2]} and {current[1]}-{current[2]}"
+                )
 
     def _validate_host_layout(self) -> None:
         """Layout rules of data_plane_comm=host (no global comm domain).

@@ -23,7 +23,8 @@ from .lwd_edge_driver import (
     LwdEdgeConnectionDriver,
     LwdEdgeRuntimeConnector,
 )
-from .lwd_protocol import LwdConnectionKey
+from .lwd_hixl_protocol import LwdHixlDescriptor
+from .lwd_protocol import LwdCloudDescriptor, LwdConnectionKey
 from .lwd_sessions import LwdEdgeMembership
 
 if TYPE_CHECKING:
@@ -38,12 +39,20 @@ def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
 
     key = command.key
     assert key is not None
-    endpoint = command.descriptor.dp[key.dp_idx]
+    descriptor = command.descriptor
+    endpoint = descriptor.dp[key.dp_idx]
+    if isinstance(descriptor, LwdCloudDescriptor):
+        data_port = descriptor.dp[key.dp_idx].data_port
+    else:
+        if command.transport is None or command.transport.dp_idx != key.dp_idx:
+            raise ValueError("[LWD] HIXL connection requires its selected DP transport")
+        hixl_dp = descriptor.dp[key.dp_idx]
+        data_port = hixl_dp.endpoints[command.transport.tp_rank].data_port
     cloud = LwdDP(
         dp_idx=endpoint.dp_idx,
         addr=endpoint.addr,
         ctrl_port=endpoint.ctrl_port,
-        data_port=endpoint.data_port,
+        data_port=data_port,
         coord_port=command.descriptor.coord_port if key.dp_idx == 0 else None,
     )
     return LwdDPConnection(
@@ -89,6 +98,7 @@ class LwdEdgeRuntimeAdapter:
         self._engine = engine
         self._connection_factory = connection_factory
         self._zmq_path = zmq_path
+        self._sessions: dict[tuple[str, int], LwdEdgeCommand] = {}
 
     @property
     def edge_name(self) -> str:
@@ -106,18 +116,33 @@ class LwdEdgeRuntimeAdapter:
             return existing
         command.edge = self._engine.lwd_config.instance.dp[0]
         connection = self._connection_factory(command)
+        self._sessions[runtime_key] = command
         self._engine._lwd_runtime_connections[runtime_key] = connection
         self._engine.scheduler.lwd_add_runtime_connection(connection.connection_id)
         self._engine._lwd_register_probe_cloud(connection)
         return connection
 
-    def open_host(self, connection: LwdDPConnection) -> None:
+    def open_data_plane(self, connection: LwdDPConnection) -> None:
+        cloud_name = connection.connection_id.cloud_id
+        if not isinstance(cloud_name, str):
+            raise ValueError("[LWD] dynamic connections require named clouds")
+        command = self._sessions[(cloud_name, connection.connection_id.dp_idx)]
+        if command.transport is None:
+            args: tuple[Any, ...] = (connection,)
+        else:
+            if not isinstance(command.descriptor, LwdHixlDescriptor):
+                raise ValueError("[LWD] HIXL transport requires a v2 descriptor")
+            args = (
+                connection,
+                command.transport.arena(command.descriptor),
+                command.request.session,
+            )
         results = self._engine.model_executor.collective_rpc(
-            "lwd_build_runtime_connection", args=(connection,)
+            "lwd_build_runtime_connection", args=args
         )
         self._require_one_worker("build", connection.connection_id, results)
 
-    def wait_host(self, connection: LwdDPConnection, timeout_s: float) -> bool:
+    def wait_data_plane(self, connection: LwdDPConnection, timeout_s: float) -> bool:
         results = self._engine.model_executor.collective_rpc(
             "lwd_wait_runtime_connection", args=(connection.connection_id, timeout_s)
         )
@@ -146,9 +171,24 @@ class LwdEdgeRuntimeAdapter:
             )
 
     def start_control(self, connection: LwdDPConnection, request: Any) -> None:
+        from vllm.v1.engine import EngineCoreRequestType
         from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import LwdEdgeControlPlane
         from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdLinkRegistration
 
+        if request.protocol_version == 2:
+            from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+                register_hixl_notice_sender,
+            )
+
+            register_hixl_notice_sender(
+                connection.connection_id,
+                lambda notice: self._engine.input_queue.put_nowait(
+                    (
+                        EngineCoreRequestType.WAKEUP,
+                        (connection.connection_id, notice),
+                    )
+                ),
+            )
         plane = self._engine._lwd_control_plane
         assert isinstance(plane, LwdEdgeControlPlane)
         cloud = connection.cloud
@@ -229,6 +269,13 @@ class LwdEdgeRuntimeAdapter:
 
     def finish_release(self, connection_id: LwdConnectionKey) -> None:
         real_id = self._connection_id(connection_id)
+        runtime_key = (connection_id.cloud_name, connection_id.dp_idx)
+        if self._sessions[runtime_key].transport is not None:
+            from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+                lwd_clear_hixl_notice_hooks,
+            )
+
+            lwd_clear_hixl_notice_hooks(real_id)
         results = self._engine.model_executor.collective_rpc(
             "lwd_remove_runtime_connection", args=(real_id,)
         )
@@ -240,6 +287,7 @@ class LwdEdgeRuntimeAdapter:
         self._engine.scheduler.lwd_finish_connection_release(real_id)
         runtime_key = (connection_id.cloud_name, connection_id.dp_idx)
         self._engine._lwd_runtime_connections.pop(runtime_key, None)
+        self._sessions.pop(runtime_key, None)
         self._engine._lwd_serviceable_connections.discard(runtime_key)
         self._engine._lwd_cloud_params.pop(real_id, None)
         self._engine._lwd_clouds.pop(real_id, None)

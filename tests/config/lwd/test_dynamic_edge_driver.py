@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from lwd_dynamic_membership_under_test import lwd_edge_driver
+from lwd_dynamic_membership_under_test.lwd_protocol import LwdPrepareRequest
 from lwd_dynamic_membership_under_test.lwd_sessions import LwdLocalCloud
 from test_dynamic_membership import descriptor, prepare
 
@@ -37,12 +38,12 @@ class _Runtime:
             cloud=endpoint,
         )
 
-    def open_host(self, connection: Any) -> None:
+    def open_data_plane(self, connection: Any) -> None:
         if not self.build_result:
             raise RuntimeError("Host build refused")
         self.host_opened.append(connection)
 
-    def wait_host(self, connection: Any, timeout_s: float) -> bool:
+    def wait_data_plane(self, connection: Any, timeout_s: float) -> bool:
         self.wait_timeouts.append(timeout_s)
         return self.wait_result
 
@@ -603,7 +604,7 @@ def test_driver_accepts_repeated_edge_restarts_after_each_old_session_down() -> 
     cloud.set_self_ready()
 
     def post_json(addr: str, port: int, path: str, payload: Any, timeout: float) -> Any:
-        request = lwd_edge_driver.LwdPrepareRequest.from_dict(payload)
+        request = LwdPrepareRequest.from_dict(payload)
         assert path == "/v1/lwd/connections/prepare"
         accepted = cloud.prepare(request)
         return {"status": accepted.status.value, "session": accepted.session}
@@ -659,9 +660,9 @@ def test_host_not_ready_is_polled_without_blocking_engine_commands() -> None:
     assert connector.has_work
     assert not command.future.done()
     now[0] = 1.1
-    with pytest.raises(TimeoutError, match="Host"):
+    with pytest.raises(TimeoutError, match="data-plane"):
         connector.poll()
-    with pytest.raises(TimeoutError, match="Host"):
+    with pytest.raises(TimeoutError, match="data-plane"):
         command.future.result(timeout=0)
     assert not connector.has_work
 

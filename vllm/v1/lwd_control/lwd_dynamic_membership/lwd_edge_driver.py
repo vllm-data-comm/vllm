@@ -9,17 +9,22 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from .lwd_discovery import LwdJsonPoster, lwd_post_json
+from .lwd_hixl_protocol import LwdHixlDPTransport
 from .lwd_protocol import (
-    LwdCloudDescriptor,
     LwdCloudDrainingError,
     LwdConnectionKey,
-    LwdPrepareRequest,
     LwdRemoteReleaseError,
 )
-from .lwd_sessions import LwdEdgeView
+from .lwd_sessions import LwdEdgeView, LwdPrepareResponse, LwdSessionState
+from .lwd_wire import (
+    LwdAnyCloudDescriptor,
+    LwdAnyPrepareRequest,
+    lwd_bind_request,
+    lwd_coordination,
+)
 
 if TYPE_CHECKING:
     from vllm.config.lwd import LwdDPConnection
@@ -28,21 +33,25 @@ if TYPE_CHECKING:
 @dataclass
 class LwdEdgeCommand:
     operation: Literal["connect", "activate", "release"]
-    descriptor: LwdCloudDescriptor
-    request: LwdPrepareRequest
+    descriptor: LwdAnyCloudDescriptor
+    request: LwdAnyPrepareRequest
     key: LwdConnectionKey | None = None
+    transport: LwdHixlDPTransport | None = None
     future: Future[None] = field(default_factory=Future)
+    edge: Any = None
 
 
 class LwdEdgeRuntime(Protocol):
     def build_connection(self, command: LwdEdgeCommand) -> LwdDPConnection: ...
 
-    def open_host(self, connection: LwdDPConnection) -> None: ...
+    def open_data_plane(self, connection: LwdDPConnection) -> None: ...
 
-    def wait_host(self, connection: LwdDPConnection, timeout_s: float) -> bool: ...
+    def wait_data_plane(
+        self, connection: LwdDPConnection, timeout_s: float
+    ) -> bool: ...
 
     def start_control(
-        self, connection: LwdDPConnection, request: LwdPrepareRequest
+        self, connection: LwdDPConnection, request: LwdAnyPrepareRequest
     ) -> None: ...
 
     def open_route(self, connection_id: LwdConnectionKey) -> None: ...
@@ -119,7 +128,7 @@ class LwdEdgeRuntimeConnector:
         if key in self._connecting or key in self._pending:
             return
         connection = self._runtime.build_connection(command)
-        self._runtime.open_host(connection)
+        self._runtime.open_data_plane(connection)
         self._connecting[key] = _LwdEdgeConnecting(
             command, connection, self._monotonic() + self._timeout_s
         )
@@ -164,10 +173,10 @@ class LwdEdgeRuntimeConnector:
             try:
                 if self._monotonic() >= connecting.deadline:
                     raise TimeoutError(
-                        f"[LWD] Host connection {key} was not ready within "
+                        f"[LWD] data-plane connection {key} was not ready within "
                         f"{self._timeout_s}s"
                     )
-                if not self._runtime.wait_host(connecting.connection, 0.0):
+                if not self._runtime.wait_data_plane(connecting.connection, 0.0):
                     continue
                 self._connecting.pop(key, None)
                 self._runtime.start_control(connecting.connection, command.request)
@@ -271,42 +280,66 @@ class LwdEdgeConnectionDriver:
         )
         if self._release_timeout_s <= 0:
             raise ValueError("[LWD] release_timeout_s must be positive")
-        self._descriptors: dict[str, LwdCloudDescriptor] = {}
-        self._requests: dict[str, LwdPrepareRequest] = {}
+        self._descriptors: dict[str, LwdAnyCloudDescriptor] = {}
+        self._requests: dict[str, LwdAnyPrepareRequest] = {}
+        self._transports: dict[str, dict[int, LwdHixlDPTransport]] = {}
         self._commands: dict[LwdConnectionKey, LwdEdgeCommand] = {}
         self._released: dict[LwdConnectionKey, str] = {}
         self._activated: set[str] = set()
         self._lock = threading.Lock()
 
     def prepare(
-        self, descriptor: LwdCloudDescriptor, request: LwdPrepareRequest
+        self, descriptor: LwdAnyCloudDescriptor, request: LwdAnyPrepareRequest
     ) -> None:
+        request = lwd_bind_request(request, descriptor)
         with self._lock:
+            materials_ready = len(
+                self._transports.get(descriptor.cloud_name, {})
+            ) == len(descriptor.dp)
             if (
                 self._descriptors.get(descriptor.cloud_name) == descriptor
                 and self._requests.get(descriptor.cloud_name) == request
+                and (descriptor.protocol_version == 1 or materials_ready)
             ):
                 return
+        coordination = lwd_coordination(descriptor)
+        if coordination is None:
+            raise ValueError("[LWD] v2 descriptor has no discovery coordinates")
         response = self._post_json(
-            descriptor.coord_addr,
-            descriptor.coord_port,
+            *coordination,
             "/v1/lwd/connections/prepare",
             request.to_dict(),
             self._timeout_s,
         )
-        status = response.get("status")
-        if status == "DRAINING" and response.get("session") != request.session:
-            raise LwdCloudDrainingError(response["session"], request.session)
-        if response.get("session") != request.session or status not in (
+        accepted = LwdPrepareResponse.from_dict(response, descriptor=descriptor)
+        status = accepted.status.value
+        if status == "DRAINING" and accepted.session != request.session:
+            raise LwdCloudDrainingError(accepted.session, request.session)
+        if accepted.session != request.session or status not in (
             "PRECONNECTING",
             "READY",
         ):
             raise ValueError("[LWD] cloud PREPARE returned an invalid session")
+        transports = {
+            transport.dp_idx: transport for transport in accepted.dp_transports
+        }
+        if len(transports) != len(accepted.dp_transports) or any(
+            index not in request.dp_indices for index in transports
+        ):
+            raise ValueError("[LWD] cloud PREPARE returned conflicting DP transports")
+        if (
+            descriptor.protocol_version == 2
+            and accepted.status is LwdSessionState.READY
+            and len(transports) != len(request.dp_indices)
+        ):
+            raise ValueError("[LWD] READY response is missing DP transports")
         with self._lock:
             self._descriptors[descriptor.cloud_name] = descriptor
             self._requests[descriptor.cloud_name] = request
+            if descriptor.protocol_version == 2:
+                self._transports[descriptor.cloud_name] = transports
 
-    def connect(self, key: LwdConnectionKey, request: LwdPrepareRequest) -> None:
+    def connect(self, key: LwdConnectionKey, request: LwdAnyPrepareRequest) -> None:
         with self._lock:
             if self._released.get(key) == request.session:
                 raise RuntimeError("[LWD] a released session cannot be reconnected")
@@ -319,7 +352,12 @@ class LwdEdgeConnectionDriver:
                     command = None
             if command is None:
                 descriptor = self._descriptors[key.cloud_name]
-                command = LwdEdgeCommand("connect", descriptor, request, key)
+                transport = self._transports.get(key.cloud_name, {}).get(key.dp_idx)
+                if descriptor.protocol_version == 2 and transport is None:
+                    raise ValueError("[LWD] HIXL DP transport is not available")
+                command = LwdEdgeCommand(
+                    "connect", descriptor, request, key, transport=transport
+                )
                 self._commands[key] = command
                 submit = True
             else:
@@ -357,10 +395,12 @@ class LwdEdgeConnectionDriver:
             release.future.result(timeout=self._release_timeout_s)
             with self._lock:
                 self._released[key] = request.session
+        coordination = lwd_coordination(descriptor)
+        if coordination is None:
+            raise ValueError("[LWD] v2 descriptor has no discovery coordinates")
         try:
             response = self._post_json(
-                descriptor.coord_addr,
-                descriptor.coord_port,
+                *coordination,
                 "/v1/lwd/connections/release",
                 request.to_dict(),
                 self._timeout_s,
@@ -369,8 +409,7 @@ class LwdEdgeConnectionDriver:
             deadline = time.monotonic() + self._release_timeout_s
             while True:
                 response = self._post_json(
-                    descriptor.coord_addr,
-                    descriptor.coord_port,
+                    *coordination,
                     "/v1/lwd/connections/status",
                     request.to_dict(),
                     min(self._timeout_s, max(deadline - time.monotonic(), 0.001)),
@@ -393,6 +432,7 @@ class LwdEdgeConnectionDriver:
                 self._activated.discard(descriptor.cloud_name)
                 self._descriptors.pop(descriptor.cloud_name, None)
                 self._requests.pop(descriptor.cloud_name, None)
+                self._transports.pop(descriptor.cloud_name, None)
                 for key in descriptor.connection_keys(request.edge_name):
                     self._commands.pop(key, None)
 

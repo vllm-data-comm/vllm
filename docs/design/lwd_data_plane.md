@@ -50,6 +50,8 @@ flowchart LR
 
 With several cloud DPs the DP groups hold the co-located ranks across the DPs and the EP / MC2 groups span every cloud rank of the instance (experts sharded dp x tp, as natively); each DP connection adds its own UP and DOWN pair, all held by the edge endpoint rank. See [lwd_multi_dp.md](lwd_multi_dp.md).
 
+Static HCCL QoS examples use the same explicit values on both peers: `HCCL_RDMA_TC=128` and `HCCL_RDMA_SL=4` on both the edge and the cloud. `[LWD][qos] comm=device unset` still appears because LWD itself does not mark device traffic; HCCL owns those environment settings. The resulting difference from the host default `138/4/CS6` is expected.
+
 Group creation is a world collective, so every process derives the same `LwdParallelGroupsSpec` from the same topology and creates the groups in the same order: the vLLM groups in `initialize_model_parallel`, then the Ascend groups in `init_ascend_model_parallel`, then the channel groups in `lwd_init_channels`. Configs the data plane cannot host (an unsupported topology or parallel feature, or a tensor parallel size other than the DP rank count) are rejected by `lwd_check_parallel_config` in `VllmConfig.__post_init__`; the edge and the cloud read the same topology, so both fail at startup, before any worker joins the world.
 
 ### No two-stage pipeline

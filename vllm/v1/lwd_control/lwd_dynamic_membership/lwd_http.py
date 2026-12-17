@@ -12,17 +12,23 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from .lwd_protocol import LwdDPReport, LwdPrepareRequest
+from .lwd_discovery import LWD_SUPPORTED_PROTOCOLS_HEADER
+from .lwd_protocol import LwdDPReport
 from .lwd_sessions import (
     LwdLocalCloud,
     LwdMembershipError,
     LwdPrepareResponse,
     LwdSessionState,
 )
+from .lwd_wire import (
+    LwdAnyPrepareRequest,
+    lwd_bind_request,
+    lwd_prepare_request_from_dict,
+)
 
 logger = logging.getLogger(__name__)
 
-LwdMembershipCallback = Callable[[LwdPrepareRequest], None]
+LwdMembershipCallback = Callable[[LwdAnyPrepareRequest], None]
 LwdReadyCallback = Callable[[LwdDPReport], LwdPrepareResponse]
 LwdReleasedCallback = Callable[[LwdDPReport], LwdSessionState]
 
@@ -61,7 +67,11 @@ def create_lwd_dynamic_membership_app(
     @app.get("/v1/lwd/discovery")
     async def discovery() -> Any:
         try:
-            return cloud.describe().discovery_dict()
+            described = cloud.describe()
+            return JSONResponse(
+                described.discovery_dict(),
+                headers={LWD_SUPPORTED_PROTOCOLS_HEADER: "1,2"},
+            )
         except (ValueError, LwdMembershipError) as exc:
             return _error(exc)
 
@@ -72,11 +82,16 @@ def create_lwd_dynamic_membership_app(
         except (ValueError, LwdMembershipError) as exc:
             return _error(exc)
         return JSONResponse(
-            described.to_dict(), headers={"ETag": f'"{described.descriptor_revision}"'}
+            described.to_dict(),
+            headers={
+                "ETag": f'"{described.descriptor_revision}"',
+                LWD_SUPPORTED_PROTOCOLS_HEADER: "1,2",
+            },
         )
 
-    async def parse(request: Request) -> LwdPrepareRequest:
-        return LwdPrepareRequest.from_dict(await request.json())
+    async def parse(request: Request) -> LwdAnyPrepareRequest:
+        parsed = lwd_prepare_request_from_dict(await request.json())
+        return lwd_bind_request(parsed, cloud.descriptor)
 
     @app.post("/v1/lwd/connections/prepare")
     async def prepare(request: Request) -> JSONResponse:
@@ -96,7 +111,7 @@ def create_lwd_dynamic_membership_app(
         except (ValueError, LwdMembershipError) as exc:
             return _error(exc)
         return JSONResponse(
-            {"status": accepted.status.value, "session": accepted.session},
+            accepted.to_dict(),
             status_code=200 if accepted.status is LwdSessionState.READY else 202,
         )
 
@@ -106,9 +121,7 @@ def create_lwd_dynamic_membership_app(
             current = cloud.status(await parse(request))
         except (ValueError, LwdMembershipError) as exc:
             return _error(exc)
-        return JSONResponse(
-            {"status": current.status.value, "session": current.session}
-        )
+        return JSONResponse(current.to_dict())
 
     @app.post("/v1/lwd/connections/release")
     async def release(request: Request) -> JSONResponse:
@@ -132,6 +145,7 @@ def _create_lwd_internal_membership_app(
     on_release: LwdMembershipCallback | None,
     on_ready: LwdReadyCallback | None,
     on_released: LwdReleasedCallback | None,
+    descriptor: Any,
 ) -> FastAPI:
     app = FastAPI()
 
@@ -139,7 +153,8 @@ def _create_lwd_internal_membership_app(
         request: Request, callback: LwdMembershipCallback | None
     ) -> JSONResponse:
         try:
-            parsed = LwdPrepareRequest.from_dict(await request.json())
+            parsed = lwd_prepare_request_from_dict(await request.json())
+            parsed = lwd_bind_request(parsed, descriptor)
         except (ValueError, TypeError) as exc:
             return _error(exc)
         if callback is None:
@@ -160,6 +175,11 @@ def _create_lwd_internal_membership_app(
     async def report(request: Request, callback: Callable[[LwdDPReport], Any]) -> Any:
         try:
             parsed = LwdDPReport.from_dict(await request.json())
+            parsed = LwdDPReport(
+                lwd_bind_request(parsed.request, descriptor),
+                parsed.dp_idx,
+                parsed.transport,
+            )
             accepted = await _submit(callback, parsed)
         except (ValueError, TypeError, LwdMembershipError) as exc:
             return _error(exc)
@@ -167,7 +187,9 @@ def _create_lwd_internal_membership_app(
             accepted.status if isinstance(accepted, LwdPrepareResponse) else accepted
         )
         return JSONResponse(
-            {"status": status.value, "session": parsed.request.session},
+            accepted.to_dict()
+            if isinstance(accepted, LwdPrepareResponse)
+            else {"status": status.value, "session": parsed.request.session},
             status_code=200
             if status in (LwdSessionState.READY, LwdSessionState.DOWN)
             else 202,
@@ -204,10 +226,10 @@ def mount_lwd_dynamic_membership(
         )
         app.include_router(membership_app.router)
         membership_app = _create_lwd_internal_membership_app(
-            None, None, on_ready, on_released
+            None, None, on_ready, on_released, cloud.descriptor
         )
     else:
         membership_app = _create_lwd_internal_membership_app(
-            on_prepare, on_release, on_ready, on_released
+            on_prepare, on_release, on_ready, on_released, cloud.descriptor
         )
     app.include_router(membership_app.router)

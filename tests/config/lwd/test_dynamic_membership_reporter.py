@@ -119,8 +119,9 @@ def test_non_dp0_report_uses_dp0_and_fences_the_returned_session() -> None:
 
 def test_timeout_report_marks_session_draining_before_release_completion() -> None:
     from lwd_dynamic_membership_under_test import lwd_sessions
+    from lwd_dynamic_membership_under_test.lwd_protocol import LwdCloudDescriptor
 
-    single = lwd_sessions.LwdCloudDescriptor.from_dict(
+    single = LwdCloudDescriptor.from_dict(
         descriptor().to_dict() | {"dp": [descriptor().dp[0].to_dict()]}
     )
     cloud = lwd_sessions.LwdLocalCloud(single)

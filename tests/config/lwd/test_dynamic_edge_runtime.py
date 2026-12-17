@@ -94,15 +94,41 @@ def _command() -> Any:
 def test_engine_adapter_requires_exactly_one_endpoint_worker() -> None:
     engine = _engine(build=[None, None])
     runtime = lwd_edge_runtime.LwdEdgeRuntimeAdapter(
-        engine, connection_factory=lambda command: SimpleNamespace()
+        engine,
+        connection_factory=lambda command: SimpleNamespace(
+            connection_id=LwdConnectionId("edge-a", "cloud-a", 0)
+        ),
     )
 
-    connection = SimpleNamespace(connection_id=LwdConnectionId("edge-a", "cloud-a", 0))
+    connection = runtime.build_connection(_command())
     with pytest.raises(RuntimeError, match="exactly one Worker"):
-        runtime.open_host(connection)
+        runtime.open_data_plane(connection)
 
     engine.model_executor.build = [None, True]
-    runtime.open_host(connection)
+    runtime.open_data_plane(connection)
+
+
+def test_hixl_open_data_plane_passes_validated_remote_arena() -> None:
+    from lwd_dynamic_membership_under_test import lwd_wire
+    from test_dynamic_hixl import _descriptor, _request, _transport
+
+    engine = _engine()
+    runtime = lwd_edge_runtime.LwdEdgeRuntimeAdapter(engine)
+    desc = _descriptor()
+    transport = _transport(desc)
+    request = lwd_wire.lwd_bind_request(_request(desc), desc)
+    command = lwd_edge_runtime.LwdEdgeCommand(
+        "connect", desc, request, desc.connection_keys("edge-a")[0], transport
+    )
+    connection = SimpleNamespace(connection_id=LwdConnectionId("edge-a", "cloud-a", 0))
+    runtime._sessions[("cloud-a", 0)] = command
+
+    runtime.open_data_plane(connection)
+
+    args = engine.model_executor.calls[-1][1]
+    assert args[0] is connection
+    assert args[1] == transport.arena(desc)
+    assert args[2] == request.session
 
 
 def test_route_waits_for_params_and_matching_prefix_capability() -> None:
@@ -142,6 +168,7 @@ def test_adapter_waits_for_engine_idle_then_removes_host_control_and_probes() ->
     real_id = LwdConnectionId("edge-a", "cloud-a", 0)
     connection = SimpleNamespace(connection_id=real_id)
     engine._lwd_runtime_connections[("cloud-a", 0)] = connection
+    runtime._sessions[("cloud-a", 0)] = command
     engine._lwd_serviceable_connections.add(("cloud-a", 0))
     engine._lwd_draining_connections = set()
     engine._lwd_clouds = {real_id: object()}
@@ -389,6 +416,42 @@ def test_draining_connection_drops_late_frames_before_re_adoption() -> None:
     )
 
 
+def test_hixl_notice_dispatch_enqueues_to_worker_and_refreshes_liveness() -> None:
+    from lwd_dynamic_membership_under_test import lwd_hixl_protocol
+
+    target = LwdConnectionId("edge-a", "cloud-a", 0)
+    notice = lwd_hixl_protocol.LwdHixlTransferNotice(
+        2, "session-a", "DOWN", "DOWN_READY", 7, 1, 128
+    )
+    dispatched: list[Any] = []
+    other = type("OtherMessage", (), {})
+
+    def dispatch(connection: Any, message: Any) -> bool:
+        dispatched.append((connection, message))
+        return True
+
+    engine = _engine_methods(
+        "_lwd_dispatch_message",
+        symbols={
+            "LwdHixlTransferNotice": lwd_hixl_protocol.LwdHixlTransferNotice,
+            "lwd_dispatch_hixl_notice": dispatch,
+            "LwdCloudHeartbeat": other,
+            "LwdCloudParamsNotify": other,
+            "LwdPrefixReadyNotify": other,
+            "LwdRefillNotify": other,
+            "LwdC2eNotify": other,
+        },
+    )
+    engine._lwd_draining_connections = set()
+    engine._lwd_connection_of = lambda peer: target
+    engine._lwd_heartbeat = SimpleNamespace(note_activity=lambda connection: None)
+
+    assert engine._lwd_dispatch_message(
+        SimpleNamespace(instance_id="cloud-a", dp_rank=0), notice, object()
+    )
+    assert dispatched == [(target, notice)]
+
+
 def test_dynamic_connection_polling_keeps_an_idle_engine_awake() -> None:
     engine = _engine_methods("_lwd_poll_dynamic_connections", "has_work")
     engine.polled = []
@@ -455,20 +518,20 @@ def test_discovery_command_timeout_is_independent_of_host_handshake(
     assert drivers[0]._command_timeout_s == command_timeout_s
 
 
-def test_wait_host_preserves_single_endpoint_ownership() -> None:
+def test_wait_data_plane_preserves_single_endpoint_ownership() -> None:
     engine = _engine(wait=[False, None])
     runtime = lwd_edge_runtime.LwdEdgeRuntimeAdapter(engine)
     connection = engine._lwd_runtime_connections[("cloud-a", 0)] = SimpleNamespace(
         connection_id=LwdConnectionId("edge-a", "cloud-a", 0)
     )
 
-    assert runtime.wait_host(connection, 0.0) is False
+    assert runtime.wait_data_plane(connection, 0.0) is False
     assert engine.model_executor.calls[-1] == (
         "lwd_wait_runtime_connection",
         (connection.connection_id, 0.0),
     )
     engine.model_executor.wait = [True, None]
-    assert runtime.wait_host(connection, 0.0) is True
+    assert runtime.wait_data_plane(connection, 0.0) is True
     engine.model_executor.wait = [False, False]
     with pytest.raises(RuntimeError, match="exactly one Worker"):
-        runtime.wait_host(connection, 0.0)
+        runtime.wait_data_plane(connection, 0.0)

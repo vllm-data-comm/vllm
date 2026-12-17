@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from lwd_config_under_test import LwdTopology
+from test_dynamic_hixl import _descriptor, _digest, _request, _transport
 from test_dynamic_membership import descriptor, local_payload, membership, prepare
 
 
@@ -461,3 +462,53 @@ def test_release_drains_every_dp_before_forgetting_the_session() -> None:
     assert cloud.status(request).status is membership.LwdSessionState.DRAINING
     assert cloud.report_dp_released(request, 1) is membership.LwdSessionState.DOWN
     assert cloud.status(request).status is membership.LwdSessionState.DOWN
+
+
+def test_v2_http_binds_callback_and_returns_worker_transport() -> None:
+    cloud = membership.LwdLocalCloud(_descriptor())
+    cloud.set_self_ready()
+    prepared: list[Any] = []
+    app = membership.create_lwd_dynamic_membership_app(
+        cloud, on_prepare=prepared.append
+    )
+    request = _request(cloud.descriptor)
+    body = request.to_dict()
+
+    async def exercise() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://cloud.test"
+        ) as client:
+            discovery = await client.get("/v1/lwd/discovery")
+            assert discovery.headers["X-Lwd-Supported-Protocols"] == "1,2"
+            accepted = await client.post("/v1/lwd/connections/prepare", json=body)
+            assert accepted.status_code == 202
+            assert accepted.json()["dp_transports"] == []
+            assert set(body) == set(_request(cloud.descriptor).fields)
+
+            cloud.set_dp_transport(request, _transport(cloud.descriptor))
+            cloud.report_dp_ready(request, 0)
+            status = await client.post("/v1/lwd/connections/status", json=body)
+            assert status.status_code == 200
+            assert status.json()["dp_transports"][0]["tp_rank"] == 0
+
+    asyncio.run(exercise())
+    assert len(prepared) == 1
+    assert prepared[0].dp_indices == (0,)
+    assert prepared[0].capability_digest == cloud.descriptor.capability_digest
+
+
+def test_v2_cloud_startup_requires_real_endpoint_digests() -> None:
+    desc = _descriptor()
+    cloud = membership.LwdLocalCloud(desc)
+    startup = membership.LwdCloudStartup(cloud, dp_indices=(0,))
+    replacement = tuple(_digest(f"arena-{rank}") for rank in (0, 1))
+
+    with pytest.raises(ValueError, match="digest"):
+        startup.mark_dp_ready(0)
+    startup.mark_dp_ready(0, arena_md_digests=replacement)
+
+    assert cloud.describe().dp[0].endpoints[0].arena_md_digest == replacement[0]
+    assert cloud.describe().dp[0].endpoints[1].arena_md_digest == replacement[1]
+    startup.mark_dp_ready(0, arena_md_digests=replacement)
+    with pytest.raises(ValueError, match="cannot change"):
+        startup.mark_dp_ready(0, arena_md_digests=tuple(reversed(replacement)))
