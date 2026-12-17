@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import hashlib
 import json
 import queue
 import socket
@@ -25,7 +26,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -61,6 +62,11 @@ from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
 )
 
 logger = init_logger(__name__)
+
+if TYPE_CHECKING:
+    from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_wire import (
+        LwdAnyCloudDescriptor,
+    )
 
 _USAGE_HEARTBEAT_INTERVAL = 10.0
 _USAGE_ADMISSION_TIMEOUT_S = 600.0
@@ -372,7 +378,9 @@ class LwdCloudControlBridge:
         try:
             if self._membership_reporter is None:
                 raise RuntimeError("membership reporter is not configured")
-            self._membership_reporter.submit(kind, request, dp_idx)
+            self._membership_reporter.submit(
+                kind, request, dp_idx, event.get("transport")
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[LWD][ctrl] membership report submission failed: %s", exc)
             self._command_queues[dp_idx].put(
@@ -739,19 +747,41 @@ def _dynamic_cloud(vllm_config: Any) -> tuple[Any | None, Any | None]:
     name = lwd_config.instance.name
     assert name is not None
     fingerprint = compute_processor_fingerprint(vllm_config.model_config)
-    descriptor = LwdCloudDescriptor(
-        protocol_version=1,
-        cloud_name=name,
-        boot_id=uuid.uuid4().hex,
-        config_revision=topology.digest,
-        coord_addr=topology.dp[0].addr,
-        coord_port=topology.dp[0].coord_port,
-        capability_digest=f"{topology.digest}:{fingerprint.hex()}",
-        dp=tuple(
-            LwdDPEndpoint(dp.dp_idx, dp.addr, dp.ctrl_port, dp.data_port)
-            for dp in topology.dp
-        ),
-    )
+    if topology.is_hixl_comm:
+        from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_hixl_protocol import (
+            LwdHixlDescriptor,
+        )
+        from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_hixl_runtime import (
+            lwd_hixl_dp_from_topology,
+            lwd_hixl_plane_from_config,
+        )
+
+        descriptor: LwdAnyCloudDescriptor = LwdHixlDescriptor(
+            protocol_version=2,
+            cloud_name=name,
+            boot_id=uuid.uuid4().hex,
+            capability_digest=hashlib.sha256(
+                f"{topology.digest}:{fingerprint.hex()}".encode()
+            ).hexdigest(),
+            data_plane=lwd_hixl_plane_from_config(),
+            dp=tuple(
+                lwd_hixl_dp_from_topology(topology, dp.dp_idx) for dp in topology.dp
+            ),
+        )
+    else:
+        descriptor = LwdCloudDescriptor(
+            protocol_version=1,
+            cloud_name=name,
+            boot_id=uuid.uuid4().hex,
+            config_revision=topology.digest,
+            coord_addr=topology.dp[0].addr,
+            coord_port=topology.dp[0].coord_port,
+            capability_digest=f"{topology.digest}:{fingerprint.hex()}",
+            dp=tuple(
+                LwdDPEndpoint(dp.dp_idx, dp.addr, dp.ctrl_port, dp.data_port)
+                for dp in topology.dp
+            ),
+        )
     cloud = LwdLocalCloud(descriptor)
     startup = (
         LwdCloudStartup(cloud, range(len(topology.dp)))
@@ -772,7 +802,8 @@ def start_lwd_cloud_control_server(
     if coord_cfg is None or not coord_cfg.enabled or lwd_config.role != "cloud":
         return None, None
 
-    cloud_dps = tuple(lwd_config.instance.dp)
+    topology = lwd_config.topology
+    cloud_dps = tuple(topology.dp)
     if not cloud_dps:
         raise ValueError("cloud coordination requires at least one DP")
     for queue_idx, dp in enumerate(cloud_dps):
@@ -809,8 +840,8 @@ def start_lwd_cloud_control_server(
     if dynamic_cloud is not None:
         report_router = LwdMembershipReportRouter(
             dynamic_cloud,
-            dynamic_cloud.descriptor.coord_addr,
-            dynamic_cloud.descriptor.coord_port,
+            topology.dp[0].addr,
+            topology.dp[0].coord_port,
             coord_cfg.connect_timeout,
             lwd_post_json,
         )
@@ -861,6 +892,16 @@ def start_lwd_cloud_control_server(
         else:
             enqueue_dynamic(dp_idx, command_type, request)
 
+    def record_dynamic_ready(report: Any) -> Any:
+        assert dynamic_cloud is not None
+        if report.transport is not None:
+            dynamic_cloud.set_dp_transport(report.request, report.transport)
+        return dynamic_cloud.report_dp_ready(report.request, report.dp_idx)
+
+    def record_dynamic_released(report: Any) -> Any:
+        assert dynamic_cloud is not None
+        return dynamic_cloud.report_dp_released(report.request, report.dp_idx)
+
     servers = []
     for dp in local_dps:
         app = app_factory(
@@ -884,8 +925,16 @@ def start_lwd_cloud_control_server(
                 dp_idx=dp.dp_idx,
                 on_prepare=partial(handle_dynamic, dp.dp_idx, "prepare"),
                 on_release=partial(handle_dynamic, dp.dp_idx, "release"),
-                on_ready=partial(report_router.submit, "membership_ready"),
-                on_released=partial(report_router.submit, "membership_released"),
+                on_ready=(
+                    record_dynamic_ready
+                    if dp.dp_idx == 0
+                    else partial(report_router.submit, "membership_ready")
+                ),
+                on_released=(
+                    record_dynamic_released
+                    if dp.dp_idx == 0
+                    else partial(report_router.submit, "membership_released")
+                ),
             )
         servers.append(uvicorn.Server(uvicorn.Config(app, log_level="warning")))
 

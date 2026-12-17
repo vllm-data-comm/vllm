@@ -17,6 +17,9 @@ from typing import Any, TypeAlias, TypeVar, cast
 import msgspec
 
 from vllm.lwd_logger import lwd_logger
+from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_hixl_protocol import (
+    LwdHixlTransferNotice,
+)
 
 T = TypeVar("T")
 _LwdExtraMap: TypeAlias = dict[str, msgspec.Raw]
@@ -326,6 +329,7 @@ LwdEdgeToCloudMessage: TypeAlias = (
     | LwdAbortNotify
     | LwdGenChainNotify
     | LwdFinishNotify
+    | LwdHixlTransferNotice
 )
 LwdCloudToEdgeMessage: TypeAlias = (
     LwdCloudParamsNotify
@@ -333,6 +337,7 @@ LwdCloudToEdgeMessage: TypeAlias = (
     | LwdC2eNotify
     | LwdPrefixReadyNotify
     | LwdRefillNotify
+    | LwdHixlTransferNotice
 )
 LwdMessage: TypeAlias = LwdEdgeToCloudMessage | LwdCloudToEdgeMessage
 
@@ -410,6 +415,8 @@ def lwd_encode_message(
     extra: LwdExtra | None = None,
 ) -> bytes:
     """Encode the fixed fields and extra maps together."""
+    if isinstance(message, LwdHixlTransferNotice):
+        return msgspec.msgpack.encode(message)
     message_extra = _lwd_extra_fields(message, extra)
     if isinstance(message, LwdRangeNotify):
         items = [
@@ -427,6 +434,8 @@ def lwd_decode_edge_to_cloud(
 ) -> tuple[LwdEdgeToCloudMessage, LwdExtra]:
     """Decode a cloud-bound message and the extra on each item, if present."""
     message = _LWD_EDGE_TO_CLOUD_DECODER.decode(data)
+    if isinstance(message, LwdHixlTransferNotice):
+        return message, LwdExtra()
     extra = LwdExtra(**_lwd_decode_extra(message))
     # Raw values reference the received packet. Keep only the decoded values.
     message.extra = None
@@ -442,6 +451,8 @@ def lwd_decode_cloud_to_edge(
 ) -> tuple[LwdCloudToEdgeMessage, LwdExtra]:
     """Decode an edge-bound message and its extra."""
     message = _LWD_CLOUD_TO_EDGE_DECODER.decode(data)
+    if isinstance(message, LwdHixlTransferNotice):
+        return message, LwdExtra()
     values = _lwd_decode_extra(message)
     for name in _LWD_EXTRA_FIELDS.get(type(message), {}):
         if name not in values:

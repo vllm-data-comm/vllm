@@ -62,6 +62,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_control_plane_factory import lwd_ctrl_tos
 from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+    lwd_dispatch_hixl_notice,
     notify_data_plane_added,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdPeer
@@ -73,6 +74,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdCloudParamsNotify,
     LwdEdgeToCloudMessage,
     LwdExtra,
+    LwdHixlTransferNotice,
     LwdMessage,
     LwdPrefixReadyNotify,
     LwdRangeNotify,
@@ -512,6 +514,10 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         delayed."""
         if (peer.instance_id, peer.dp_rank) in self._lwd_draining_connections:
             return True
+        if isinstance(msg, LwdHixlTransferNotice):
+            connection = self._lwd_connection_of(peer)
+            self._lwd_heartbeat.note_activity(connection)
+            return lwd_dispatch_hixl_notice(connection, msg)
         if isinstance(msg, LwdCloudHeartbeat):
             self._lwd_heartbeat.note_activity(
                 self._lwd_connection_of(peer), heartbeat_boot_id=msg.boot_id
@@ -769,6 +775,15 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _handle_client_request(
         self, request_type: EngineCoreRequestType, request: Any
     ) -> None:
+        if (
+            request_type == EngineCoreRequestType.WAKEUP
+            and isinstance(request, tuple)
+            and len(request) == 2
+            and isinstance(request[1], LwdHixlTransferNotice)
+        ):
+            connection, notice = request
+            self._lwd_send_to_cloud(connection, notice)
+            return
         if request_type == EngineCoreRequestType.WAKEUP and isinstance(
             request, (LwdEdgeCommand, LwdEdgeParamsReady)
         ):

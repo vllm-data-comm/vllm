@@ -7,7 +7,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from .lwd_hixl_protocol import LwdHixlDPTransport
+    from .lwd_wire import LwdAnyPrepareRequest
 
 import regex as re
 
@@ -242,15 +246,33 @@ class LwdPrepareRequest:
 
 @dataclass(frozen=True)
 class LwdDPReport:
-    request: LwdPrepareRequest
+    request: LwdAnyPrepareRequest
     dp_idx: int
+    transport: LwdHixlDPTransport | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"request": self.request.to_dict(), "dp_idx": self.dp_idx}
+        result = {"request": self.request.to_dict(), "dp_idx": self.dp_idx}
+        if self.transport is not None:
+            result["transport"] = self.transport.to_dict()
+        return result
 
     @classmethod
     def from_dict(cls, raw: Any) -> LwdDPReport:
+        from .lwd_hixl_protocol import LwdHixlDPTransport
+        from .lwd_wire import lwd_prepare_request_from_dict
+
         raw = _mapping(raw)
-        if set(raw) != {"request", "dp_idx"}:
+        if not set(raw).issubset({"request", "dp_idx", "transport"}) or not {
+            "request",
+            "dp_idx",
+        }.issubset(raw):
             raise ValueError("[LWD] DP report has missing or unknown fields")
-        return cls(LwdPrepareRequest.from_dict(raw["request"]), raw["dp_idx"])
+        request = lwd_prepare_request_from_dict(raw["request"])
+        if request.protocol_version == 1 and set(raw) != {"request", "dp_idx"}:
+            raise ValueError("[LWD] v1 DP report cannot contain HIXL transport")
+        transport = (
+            LwdHixlDPTransport.from_dict(raw["transport"])
+            if "transport" in raw
+            else None
+        )
+        return cls(request, raw["dp_idx"], transport)

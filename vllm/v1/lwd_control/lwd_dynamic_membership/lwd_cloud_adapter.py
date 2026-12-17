@@ -4,13 +4,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from .lwd_hixl_protocol import LwdHixlDPTransport, LwdHixlPrepareRequest
+from .lwd_hixl_runtime import (
+    LwdHixlEndpointAllocator,
+    LwdHixlLease,
+    lwd_hixl_dp_from_topology,
+    lwd_hixl_plane_from_config,
+)
 from .lwd_protocol import (
     LwdConnectionKey,
-    LwdPrepareRequest,
     LwdRequestOwnershipError,
 )
+from .lwd_wire import LwdAnyPrepareRequest
 
 if TYPE_CHECKING:
     from vllm.config.lwd import LwdConnectionId, LwdDPConnection
@@ -24,8 +32,20 @@ class LwdCloudEngineAdapter:
 
     def __init__(self, engine: LwdCloudEngineCoreMixin) -> None:
         self._engine = engine
+        self._allocator: LwdHixlEndpointAllocator | None = None
+        self._leases: dict[LwdConnectionKey, LwdHixlLease] = {}
+        self._transports: dict[LwdConnectionKey, LwdHixlDPTransport] = {}
+        topology = engine.lwd_config.topology
+        if topology.is_hixl_comm:
+            self._allocator = LwdHixlEndpointAllocator(
+                lwd_hixl_dp_from_topology(topology, engine._lwd_engine_index),
+                lwd_hixl_plane_from_config(),
+                max_peers_per_endpoint=(
+                    topology.deployment.data_plane_hixl.max_peers_per_endpoint
+                ),
+            )
 
-    def key(self, request: LwdPrepareRequest) -> LwdConnectionKey:
+    def key(self, request: LwdAnyPrepareRequest) -> LwdConnectionKey:
         return LwdConnectionKey(
             request.edge_name, request.cloud_name, self._engine._lwd_engine_index
         )
@@ -61,24 +81,94 @@ class LwdCloudEngineAdapter:
             )
 
     def prepare_connection(
-        self, request: LwdPrepareRequest, key: LwdConnectionKey
+        self, request: LwdAnyPrepareRequest, key: LwdConnectionKey
     ) -> None:
         if request.cloud_name != self._engine.lwd_config.instance.name:
             raise ValueError("[LWD] internal PREPARE reached the wrong cloud")
+        if isinstance(request, LwdHixlPrepareRequest):
+            self._prepare_hixl_connection(request, key)
+            return
         connection = self._connection(key)
         results = self._engine.model_executor.collective_rpc(
             "lwd_build_runtime_connection", args=(connection,)
         )
         self._require_one_worker("build", connection.connection_id, results)
-        self._engine._lwd_wire_runtime_hint_mq(connection.connection_id)
-        if connection.connection_id not in self._engine._lwd_done_mqs:
+        self._finish_prepare(request, connection.connection_id)
+
+    def _prepare_hixl_connection(
+        self, request: LwdHixlPrepareRequest, key: LwdConnectionKey
+    ) -> None:
+        if self._allocator is None:
+            raise RuntimeError("[LWD] HIXL endpoint allocator is not configured")
+        lease = self._allocator.prepare(
+            request.edge_name, request.edge_boot_id, request.session
+        )
+        self._leases[key] = lease
+        from vllm.v1.engine import EngineCoreRequestType
+        from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+            register_hixl_notice_sender,
+        )
+
+        connection_id = self._connection(key).connection_id
+        register_hixl_notice_sender(
+            connection_id,
+            lambda notice: self._engine.input_queue.put_nowait(
+                (EngineCoreRequestType.WAKEUP, (connection_id, notice))
+            ),
+        )
+        try:
+            connection = self._connection(key)
+            local_dp = self._engine.lwd_config.instance.dp[key.dp_idx]
+            data_port = self._engine.lwd_config.topology.hixl_data_port(
+                local_dp, lease.tp_rank
+            )
+            connection = replace(
+                connection, cloud=replace(connection.cloud, data_port=data_port)
+            )
+            results = self._engine.model_executor.collective_rpc(
+                "lwd_build_runtime_connection",
+                args=(connection, request.session, lease.allocation),
+            )
+            transports = [result for result in results if result is not None]
+            if len(transports) != 1 or not isinstance(
+                transports[0], LwdHixlDPTransport
+            ):
+                raise RuntimeError(
+                    "[LWD] dynamic HIXL build requires exactly one Worker transport"
+                )
+            transport = transports[0]
+            expected = (
+                key.dp_idx,
+                lease.tp_rank,
+                lease.allocation.up.offset,
+                lease.allocation.down.offset,
+            )
+            actual = (
+                transport.dp_idx,
+                transport.tp_rank,
+                transport.up_offset_bytes,
+                transport.down_offset_bytes,
+            )
+            if actual != expected:
+                raise RuntimeError("[LWD] Worker returned the wrong HIXL peer lease")
+            self._transports[key] = transport
+            self._finish_prepare(request, connection.connection_id)
+        except Exception:
+            self._allocator.quarantine(request.edge_name, request.edge_boot_id)
+            raise
+
+    def _finish_prepare(
+        self, request: LwdAnyPrepareRequest, connection_id: LwdConnectionId
+    ) -> None:
+        self._engine._lwd_wire_runtime_hint_mq(connection_id)
+        if connection_id not in self._engine._lwd_done_mqs:
             raise RuntimeError(
-                f"[LWD] dynamic Host MQ wiring failed for {connection.connection_id}"
+                f"[LWD] dynamic data-plane MQ wiring failed for {connection_id}"
             )
         results = self._engine.model_executor.collective_rpc(
-            "lwd_reset_peer_connection", args=(connection.connection_id,)
+            "lwd_reset_peer_connection", args=(connection_id,)
         )
-        self._require_one_worker("reset", connection.connection_id, results)
+        self._require_one_worker("reset", connection_id, results)
         from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import (
             LwdLinkRegistration,
         )
@@ -102,20 +192,24 @@ class LwdCloudEngineAdapter:
         )
         self._require_one_worker("wait", connection_id, results)
 
-    def report_ready(self, request: LwdPrepareRequest, dp_idx: int) -> bool:
+    def report_ready(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool:
         return self._report("membership_ready", request, dp_idx)
 
-    def report_released(self, request: LwdPrepareRequest, dp_idx: int) -> bool:
+    def report_released(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool:
         return self._report("membership_released", request, dp_idx)
 
-    def _report(self, kind: str, request: LwdPrepareRequest, dp_idx: int) -> bool:
+    def _report(self, kind: str, request: LwdAnyPrepareRequest, dp_idx: int) -> bool:
         event_queue = self._engine.cloud_control_event_queue
         if event_queue is None:
             raise RuntimeError("[LWD] dynamic membership has no DP report queue")
-        event_queue.put({"type": kind, "request": request, "dp_idx": dp_idx})
+        event: dict[str, Any] = {"type": kind, "request": request, "dp_idx": dp_idx}
+        transport = self._transports.get(self.key(request))
+        if kind == "membership_ready" and transport is not None:
+            event["transport"] = transport
+        event_queue.put(event)
         return False
 
-    def report_timed_out(self, request: LwdPrepareRequest, dp_idx: int) -> bool:
+    def report_timed_out(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool:
         return self._report("membership_timeout", request, dp_idx)
 
     def stale_peers(self, timeout_s: float) -> set[str]:
@@ -187,6 +281,12 @@ class LwdCloudEngineAdapter:
 
     def remove_connection(self, key: LwdConnectionKey) -> None:
         connection_id = self._connection(key).connection_id
+        if key in self._leases:
+            from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+                lwd_clear_hixl_notice_hooks,
+            )
+
+            lwd_clear_hixl_notice_hooks(connection_id)
         results = self._engine.model_executor.collective_rpc(
             "lwd_remove_runtime_connection", args=(connection_id,)
         )
@@ -209,6 +309,10 @@ class LwdCloudEngineAdapter:
             for peer in self._engine._lwd_edges
             if self._engine._lwd_connection_of(peer) != connection_id
         }
+        lease = self._leases.pop(key, None)
+        if lease is not None and self._allocator is not None:
+            self._allocator.release(lease.edge_name, lease.edge_boot_id)
+        self._transports.pop(key, None)
 
     def revoke_connection(self, key: LwdConnectionKey) -> None:
         self._engine._lwd_control_plane.revoke_dynamic_edge(key.edge_name)

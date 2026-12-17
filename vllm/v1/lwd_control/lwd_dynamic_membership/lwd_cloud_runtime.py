@@ -9,19 +9,21 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .lwd_hixl_protocol import LwdHixlPrepareRequest
 from .lwd_protocol import LwdConnectionKey, LwdPrepareRequest
+from .lwd_wire import LwdAnyPrepareRequest
 
 logger = logging.getLogger(__name__)
 
 
 class LwdCloudRuntimeAdapter(Protocol):
     def prepare_connection(
-        self, request: LwdPrepareRequest, key: LwdConnectionKey
+        self, request: LwdAnyPrepareRequest, key: LwdConnectionKey
     ) -> None: ...
 
     def wait_connection(self, key: LwdConnectionKey) -> None: ...
 
-    def report_ready(self, request: LwdPrepareRequest, dp_idx: int) -> bool: ...
+    def report_ready(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool: ...
 
     def retire_requests(self, key: LwdConnectionKey) -> None: ...
 
@@ -33,16 +35,16 @@ class LwdCloudRuntimeAdapter(Protocol):
 
     def revoke_connection(self, key: LwdConnectionKey) -> None: ...
 
-    def report_released(self, request: LwdPrepareRequest, dp_idx: int) -> bool: ...
+    def report_released(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool: ...
 
     def stale_peers(self, timeout_s: float) -> set[str]: ...
 
-    def report_timed_out(self, request: LwdPrepareRequest, dp_idx: int) -> bool: ...
+    def report_timed_out(self, request: LwdAnyPrepareRequest, dp_idx: int) -> bool: ...
 
 
 @dataclass
 class _LwdCloudConnection:
-    request: LwdPrepareRequest
+    request: LwdAnyPrepareRequest
     key: LwdConnectionKey
     created_at: float = field(default_factory=lambda: time.monotonic())
     prepared: bool = False
@@ -72,10 +74,10 @@ class LwdCloudMembershipRuntime:
         self._peer_liveness_timeout_s = peer_liveness_timeout_s
         self._connections: dict[LwdConnectionKey, _LwdCloudConnection] = {}
 
-    def key(self, request: LwdPrepareRequest) -> LwdConnectionKey:
+    def key(self, request: LwdAnyPrepareRequest) -> LwdConnectionKey:
         return LwdConnectionKey(request.edge_name, request.cloud_name, self._dp_idx)
 
-    def prepare(self, request: LwdPrepareRequest) -> None:
+    def prepare(self, request: LwdAnyPrepareRequest) -> None:
         key = self.key(request)
         if self._dp_idx not in request.dp_indices:
             return
@@ -122,7 +124,7 @@ class LwdCloudMembershipRuntime:
         if connection is not None and connection.draining:
             connection.report_pending = False
 
-    def release(self, request: LwdPrepareRequest) -> None:
+    def release(self, request: LwdAnyPrepareRequest) -> None:
         key = self.key(request)
         connection = self._connections.get(key)
         if connection is None or connection.request != request:
@@ -137,7 +139,7 @@ class LwdCloudMembershipRuntime:
         command_type = command.get("type")
         if command_type in ("prepare", "release"):
             request = command["request"]
-            if not isinstance(request, LwdPrepareRequest):
+            if not isinstance(request, (LwdPrepareRequest, LwdHixlPrepareRequest)):
                 raise TypeError("[LWD] membership command requires a PREPARE request")
             if self._dp_idx not in request.dp_indices:
                 return
@@ -151,7 +153,7 @@ class LwdCloudMembershipRuntime:
         if command.get("dp_idx") != self._dp_idx:
             return
         request = command.get("request")
-        if not isinstance(request, LwdPrepareRequest):
+        if not isinstance(request, (LwdPrepareRequest, LwdHixlPrepareRequest)):
             raise TypeError("[LWD] membership acknowledgement requires a request")
         key = self.key(request)
         connection = self._connections.get(key)

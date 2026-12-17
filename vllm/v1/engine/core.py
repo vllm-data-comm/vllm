@@ -1386,6 +1386,11 @@ class EngineCoreProc(EngineCore):
                 ready_msg["num_redundant_experts"] = (
                     vllm_config.parallel_config.eplb_config.num_redundant_experts
                 )
+            lwd_config = vllm_config.lwd_config
+            if lwd_config is not None and lwd_config.topology.is_hixl_comm:
+                ready_msg["lwd_hixl_arena_md_digests"] = (
+                    self.model_executor.collective_rpc("lwd_hixl_endpoint_material")
+                )
 
             handshake_socket.send(msgspec.msgpack.encode(ready_msg))
 

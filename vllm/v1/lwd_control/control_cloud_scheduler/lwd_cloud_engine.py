@@ -64,6 +64,9 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdCloudControlPlane,
     LwdPeerNotRegisteredError,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks import (
+    lwd_dispatch_hixl_notice,
+)
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import unwrap_req_id, wrap_req_id
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdPeer
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
@@ -75,6 +78,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdCloudToEdgeMessage,
     LwdEdgeToCloudMessage,
     LwdExtra,
+    LwdHixlTransferNotice,
     LwdMessage,
     LwdPrefixReadyNotify,
     LwdRangeNotify,
@@ -680,6 +684,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
     ) -> bool:
         """IO thread: preserve order and hand business messages to the engine."""
+        if isinstance(msg, LwdHixlTransferNotice):
+            return lwd_dispatch_hixl_notice(self._lwd_connection_of(peer), msg)
         if not isinstance(
             msg,
             (
@@ -703,6 +709,24 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             # touches the input queue — the control sender is bound to this
             # thread and an idle engine must still step for the beat.
             self._lwd_send_heartbeat_if_due()
+            return
+        if (
+            request_type == EngineCoreRequestType.WAKEUP
+            and isinstance(request, tuple)
+            and len(request) == 2
+            and isinstance(request[1], LwdHixlTransferNotice)
+        ):
+            connection, notice = request
+            peer = next(
+                (
+                    candidate
+                    for candidate in self._lwd_edges
+                    if self._lwd_connection_of(candidate) == connection
+                ),
+                None,
+            )
+            if peer is not None:
+                self._lwd_send_until_queued(peer, notice)
             return
         if (
             request_type == EngineCoreRequestType.WAKEUP

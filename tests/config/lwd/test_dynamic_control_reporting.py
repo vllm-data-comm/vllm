@@ -94,7 +94,13 @@ class _Reporter:
     def close(self) -> None:
         pass
 
-    def submit(self, kind: str, request: Any, dp_idx: int) -> None:
+    def submit(
+        self,
+        kind: str,
+        request: Any,
+        dp_idx: int,
+        transport: Any = None,
+    ) -> None:
         if self.fail:
             raise RuntimeError("report queue is full")
         self.reports.append((kind, request, dp_idx))

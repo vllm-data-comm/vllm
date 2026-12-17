@@ -11,8 +11,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .lwd_protocol import LwdDPReport, LwdPrepareRequest
+from .lwd_hixl_protocol import LwdHixlDPTransport
+from .lwd_protocol import LwdDPReport
 from .lwd_sessions import LwdLocalCloud, LwdPrepareResponse, LwdSessionState
+from .lwd_wire import LwdAnyPrepareRequest
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,8 @@ class LwdMembershipReportRouter:
             kind = "membership_released"
         if kind == "membership_ready":
             if report.dp_idx == 0:
+                if report.transport is not None:
+                    self._cloud.set_dp_transport(report.request, report.transport)
                 return self._cloud.report_dp_ready(report.request, report.dp_idx)
             raw = self._post_json(
                 self._coord_addr,
@@ -75,8 +79,17 @@ class LwdMembershipReportRouter:
     def _parse_response(
         raw: Mapping[str, Any], session: str, *, released: bool
     ) -> LwdSessionState:
-        if set(raw) != {"status", "session"} or raw["session"] != session:
+        if (
+            not isinstance(raw, Mapping)
+            or not {"status", "session"}.issubset(raw)
+            or raw["session"] != session
+        ):
             raise ValueError("[LWD] DP0 report response has a fenced session")
+        if set(raw) not in (
+            {"status", "session"},
+            {"protocol_version", "status", "session", "dp_transports"},
+        ):
+            raise ValueError("[LWD] DP0 report response has unknown fields")
         try:
             status = LwdSessionState(raw["status"])
         except ValueError as exc:
@@ -92,8 +105,9 @@ class LwdMembershipReportRouter:
 @dataclass(frozen=True)
 class _LwdReport:
     kind: str
-    request: LwdPrepareRequest
+    request: LwdAnyPrepareRequest
     dp_idx: int
+    transport: LwdHixlDPTransport | None = None
 
 
 class LwdMembershipReporter:
@@ -127,7 +141,13 @@ class LwdMembershipReporter:
             self._started = True
         self._thread.start()
 
-    def submit(self, kind: str, request: LwdPrepareRequest, dp_idx: int) -> None:
+    def submit(
+        self,
+        kind: str,
+        request: LwdAnyPrepareRequest,
+        dp_idx: int,
+        transport: LwdHixlDPTransport | None = None,
+    ) -> None:
         if kind not in (
             "membership_ready",
             "membership_released",
@@ -138,7 +158,7 @@ class LwdMembershipReporter:
             if self._closed:
                 raise RuntimeError("[LWD] membership reporter is closed")
             try:
-                self._pending.put_nowait(_LwdReport(kind, request, dp_idx))
+                self._pending.put_nowait(_LwdReport(kind, request, dp_idx, transport))
             except queue.Full as exc:
                 raise RuntimeError("[LWD] membership report queue is full") from exc
 
@@ -161,7 +181,8 @@ class LwdMembershipReporter:
             error = ""
             try:
                 self._submit_report(
-                    report.kind, LwdDPReport(report.request, report.dp_idx)
+                    report.kind,
+                    LwdDPReport(report.request, report.dp_idx, report.transport),
                 )
             except Exception as exc:  # noqa: BLE001
                 error = str(exc)

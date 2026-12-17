@@ -1494,6 +1494,7 @@ def wait_for_engine_startup(
         frontend_process_by_fd[fd] = proc
         poller.register(fd, zmq.POLLIN)
 
+    hixl_materials: dict[int, tuple[str, ...]] = {}
     while any(conn_pending) or any(start_pending):
         events = poller.poll(STARTUP_POLL_PERIOD_MS)
         if not events:
@@ -1638,6 +1639,9 @@ def wait_for_engine_startup(
                     )
 
             start_pending[0 if local else 1] -= 1
+            materials = msg.get("lwd_hixl_arena_md_digests")
+            if materials is not None:
+                hixl_materials[eng_index] = tuple(materials)
             engine.state = CoreEngineState.READY
         else:
             raise RuntimeError(
@@ -1656,5 +1660,8 @@ def wait_for_engine_startup(
     if launch.dynamic_membership_startup is not None:
         for engine in core_engines:
             launch.dynamic_membership_startup.mark_dp_ready(
-                int.from_bytes(engine.identity, "little")
+                int.from_bytes(engine.identity, "little"),
+                arena_md_digests=hixl_materials.get(
+                    int.from_bytes(engine.identity, "little")
+                ),
             )

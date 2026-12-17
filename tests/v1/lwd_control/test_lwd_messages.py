@@ -15,6 +15,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdCloudHeartbeat,
     LwdCloudParamsNotify,
     LwdExtra,
+    LwdHixlTransferNotice,
     LwdPrefixReadyNotify,
     LwdRangeItem,
     LwdRangeNotify,
@@ -89,6 +90,28 @@ def _real_fields_from_source() -> dict[str, bool]:
                     fields[stmt.target.id] = _init_flag(stmt.value)
             return fields
     raise AssertionError("StructuredOutputsParams not found in sampling_params.py")
+
+
+def test_hixl_notice_round_trips_in_both_directions_without_extra() -> None:
+    notice = LwdHixlTransferNotice(2, "session-a", "UP", "UP_GRANT", 7, 1, 128)
+    wire = msgspec.msgpack.decode(lwd_encode_message(notice))
+
+    assert set(wire) == {
+        "type",
+        "protocol_version",
+        "session",
+        "channel",
+        "kind",
+        "seqno",
+        "window_id",
+        "byte_length",
+    }
+    decoded, extra = lwd_decode_edge_to_cloud(lwd_encode_message(notice))
+    assert decoded == notice
+    assert extra == LwdExtra()
+    decoded, extra = lwd_decode_cloud_to_edge(lwd_encode_message(notice))
+    assert decoded == notice
+    assert extra == LwdExtra()
 
 
 def test_request_notify_round_trips_full_prompt_mrope_positions() -> None:

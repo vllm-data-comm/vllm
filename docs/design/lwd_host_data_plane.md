@@ -136,7 +136,9 @@ QoS is configuration, not environment:
 
 Both peers must carry the same values; effective QoS needs matching switch PFC/ETS policy.
 
-Host comm ships one QoS policy: `LwdTopology` fills every plane the topology omits when `data_plane_comm: host`, so `data_plane` becomes `traffic_class: 138` (DSCP 34 + ECN 2) / `sl: 4` and `ctrl_plane` becomes `dscp: 48` (CS6). A plane written in the topology is kept as is, `null` fields included: the operator owns it then. Device (HCCL) comm is unchanged — LWD marks nothing there, and the HCCL data plane keeps CANN's own `HCCL_RDMA_TC` / `HCCL_RDMA_SL` unless those are set explicitly. Startup logs the effective policy once per process as `[LWD][qos] comm=host data_plane traffic_class=138 (dscp=34 ecn=2) sl=4 | ctrl_plane dscp=48 (tos=192)`, and the full record stays in the `[LWD][config] resolved=...` snapshot.
+Host comm ships one QoS policy: `LwdTopology` fills every plane the topology omits when `data_plane_comm: host`, so `data_plane` becomes `traffic_class: 138` (DSCP 34 + ECN 2) / `sl: 4` and `ctrl_plane` becomes `dscp: 48` (CS6). A plane written in the topology is kept as is, `null` fields included: the operator owns it then. Device (HCCL) comm is unchanged — LWD marks nothing there, and the HCCL data plane keeps CANN's own `HCCL_RDMA_TC` / `HCCL_RDMA_SL` unless those are set explicitly. Static HCCL examples that set them explicitly use identical values on the edge and the cloud (for example, `HCCL_RDMA_TC=128` and `HCCL_RDMA_SL=4` on both).
+
+The different startup messages are expected: `[LWD][qos] comm=device unset (lwd marks nothing; HCCL keeps its own TC/SL)` records the device policy, while `[LWD][qos] comm=host data_plane traffic_class=138 (dscp=34 ecn=2) sl=4 | ctrl_plane dscp=48 (tos=192)` records the independent Host/UCX defaults. Host startup logs that effective policy once per process, and the full record stays in the `[LWD][config] resolved=...` snapshot.
 
 ## Failure model
 

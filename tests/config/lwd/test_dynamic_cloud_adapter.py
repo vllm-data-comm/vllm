@@ -5,11 +5,12 @@
 from __future__ import annotations
 
 import queue
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from lwd_config_under_test import LwdConfig, LwdTopology
 from lwd_dynamic_membership_under_test import lwd_cloud_adapter
+from test_dynamic_hixl import _descriptor, _payload, _request, _transport
 from test_dynamic_membership import (
     descriptor,
     load_link_modules,
@@ -56,11 +57,25 @@ class _Scheduler:
         self.pending_c2e: list[Any] = []
 
 
+class _MessageQueue:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def shutdown(self) -> None:
+        self.closed = True
+
+
 class _Engine:
-    def __init__(self, results: list[Any]) -> None:
-        topology = LwdTopology.from_dict(local_payload("cloud"))
+    def __init__(
+        self,
+        results: list[Any],
+        *,
+        topology_payload: dict[str, Any] | None = None,
+        dp_idx: int = 1,
+    ) -> None:
+        topology = LwdTopology.from_dict(topology_payload or local_payload("cloud"))
         self.lwd_config = LwdConfig.from_topology("node.yaml", "cloud", 0, topology)
-        self._lwd_engine_index = 1
+        self._lwd_engine_index = dp_idx
         self.model_executor = _Executor(results)
         self._lwd_control_plane = _Plane()
         self._lwd_hint_mqs: dict[Any, Any] = {}
@@ -70,6 +85,7 @@ class _Engine:
         self._lwd_seen_connections: set[Any] = set()
         self._lwd_edges: set[Any] = set()
         self.cloud_control_event_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self.input_queue: queue.Queue[Any] = queue.Queue()
         self.wired: list[Any] = []
         self.retired: list[Any] = []
 
@@ -88,8 +104,8 @@ class _Engine:
 
     def _lwd_wire_runtime_hint_mq(self, connection: Any) -> None:
         self.wired.append(connection)
-        self._lwd_hint_mqs[connection] = object()
-        self._lwd_done_mqs[connection] = object()
+        self._lwd_hint_mqs[connection] = _MessageQueue()
+        self._lwd_done_mqs[connection] = _MessageQueue()
 
     def _lwd_retire_connection_requests(self, connection: Any) -> None:
         self.retired.append(connection)
@@ -115,6 +131,48 @@ def _install_link_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
         "vllm.v1.lwd_control.lwd_comm.lwd_link_protocol",
         link,
     )
+    engine_module = ModuleType("vllm.v1.engine")
+    cast(Any, engine_module).EngineCoreRequestType = type(
+        "EngineCoreRequestType", (), {"WAKEUP": "wakeup"}
+    )
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine", engine_module)
+    import importlib.util
+    from pathlib import Path
+
+    hooks_name = "vllm.v1.lwd_control.lwd_comm.lwd_data_plane_hooks"
+    monkeypatch.setitem(sys.modules, "vllm.config", ModuleType("vllm.config"))
+    logger_module = ModuleType("vllm.lwd_logger")
+    cast(Any, logger_module).lwd_logger = type(
+        "Logger", (), {"exception": lambda *args, **kwargs: None}
+    )()
+    monkeypatch.setitem(sys.modules, "vllm.lwd_logger", logger_module)
+    monkeypatch.setitem(
+        sys.modules, "vllm.config.lwd", sys.modules["lwd_config_under_test"]
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.config.lwd.topology",
+        sys.modules["lwd_config_under_test.topology"],
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.v1.lwd_control.lwd_dynamic_membership",
+        sys.modules["lwd_dynamic_membership_under_test"],
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm.v1.lwd_control.lwd_dynamic_membership.lwd_hixl_protocol",
+        sys.modules["lwd_dynamic_membership_under_test.lwd_hixl_protocol"],
+    )
+    hooks_path = (
+        Path(__file__).resolve().parents[3]
+        / "vllm/v1/lwd_control/lwd_comm/lwd_data_plane_hooks.py"
+    )
+    hooks_spec = importlib.util.spec_from_file_location(hooks_name, hooks_path)
+    assert hooks_spec is not None and hooks_spec.loader is not None
+    hooks = importlib.util.module_from_spec(hooks_spec)
+    monkeypatch.setitem(sys.modules, hooks_name, hooks)
+    hooks_spec.loader.exec_module(hooks)
 
 
 def test_adapter_builds_waits_and_reports_through_real_engine_seams(
@@ -295,3 +353,113 @@ def test_dead_peer_expiry_preserves_late_add_fences_and_other_edges(
     assert target not in ledger.request_seqnos
     assert ledger.retired_pending_add[target] == 7
     assert [notify.req_ids for notify in engine.scheduler.pending_c2e] == [[survivor]]
+
+
+def test_hixl_notice_bypasses_engine_business_ingest() -> None:
+    import ast
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from lwd_dynamic_membership_under_test import lwd_hixl_protocol
+
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py"
+    )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    engine_class = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "LwdCloudEngineCoreMixin"
+    )
+    method = next(
+        node
+        for node in engine_class.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_lwd_dispatch_message"
+    )
+    module = ast.Module(body=[method], type_ignores=[])
+    ast.fix_missing_locations(module)
+    notice = lwd_hixl_protocol.LwdHixlTransferNotice(
+        2, "session-a", "UP", "UP_READY", 7, 1, 128
+    )
+    dispatched: list[Any] = []
+    other = type("OtherMessage", (), {})
+
+    def dispatch(connection: Any, message: Any) -> bool:
+        dispatched.append((connection, message))
+        return True
+
+    scope = {
+        "LwdHixlTransferNotice": lwd_hixl_protocol.LwdHixlTransferNotice,
+        "lwd_dispatch_hixl_notice": dispatch,
+        "LwdRangeNotify": other,
+        "LwdRequestNotify": other,
+        "LwdAbortNotify": other,
+    }
+    exec(compile(module, str(path), "exec"), scope)
+    engine = SimpleNamespace(
+        input_queue=SimpleNamespace(
+            put_nowait=lambda item: pytest.fail("HIXL notice entered business ingest")
+        ),
+        _lwd_connection_of=lambda peer: "connection-a",
+    )
+
+    assert scope["_lwd_dispatch_message"](
+        engine, SimpleNamespace(instance_id="edge-a"), notice, object()
+    )
+    assert dispatched == [("connection-a", notice)]
+
+
+def test_hixl_adapter_assigns_tp_and_reports_worker_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lwd_dynamic_membership_under_test import lwd_wire
+
+    _install_link_protocol(monkeypatch)
+    engine = _Engine([], topology_payload=_payload(), dp_idx=0)
+    desc = _descriptor()
+    request = lwd_wire.lwd_bind_request(_request(desc), desc)
+    transport = _transport(desc)
+
+    def rpc(method: str, args: tuple[Any, ...]) -> list[Any]:
+        engine.model_executor.calls.append((method, args))
+        if method == "lwd_build_runtime_connection":
+            return [transport, None]
+        return [True, None]
+
+    cast(Any, engine.model_executor).collective_rpc = rpc
+    monkeypatch.setattr(
+        lwd_cloud_adapter,
+        "lwd_hixl_plane_from_config",
+        lambda: desc.data_plane,
+    )
+    adapter = lwd_cloud_adapter.LwdCloudEngineAdapter(engine)
+    key = adapter.key(request)
+    adapter.prepare_connection(request, key)
+    adapter.report_ready(request, 0)
+
+    build = engine.model_executor.calls[0]
+    assert build[1][0].cloud.data_port == 18200
+    assert build[1][1] == request.session
+    assert build[1][2] == adapter._leases[key].allocation
+    event = engine.cloud_control_event_queue.get_nowait()
+    assert event["transport"] == transport
+    assert engine._lwd_control_plane.allowed[0].session_id == request.session
+
+    adapter.remove_connection(key)
+    replacement = lwd_wire.lwd_bind_request(
+        _request(
+            desc,
+            edge_name="edge-b",
+            edge_boot_id="edge-boot-b",
+            session="session-b",
+        ),
+        desc,
+    )
+    adapter.prepare_connection(replacement, adapter.key(replacement))
+    builds = [
+        call
+        for call in engine.model_executor.calls
+        if call[0] == "lwd_build_runtime_connection"
+    ]
+    assert builds[-1][1][0].cloud.data_port == 18200

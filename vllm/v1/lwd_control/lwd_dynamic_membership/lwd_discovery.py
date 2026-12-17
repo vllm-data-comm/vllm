@@ -16,20 +16,33 @@ from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.request import Request, urlopen
 
+from .lwd_hixl_protocol import LwdHixlDescriptor, lwd_select_protocol
 from .lwd_protocol import (
     LwdCloudDescriptor,
     LwdCloudDrainingError,
     LwdConnectionKey,
-    LwdPrepareRequest,
     LwdRemoteReleaseError,
 )
 from .lwd_sessions import LwdEdgeMembership, LwdEdgeView, LwdMembershipError
+from .lwd_wire import (
+    LwdAnyCloudDescriptor,
+    LwdAnyPrepareRequest,
+    lwd_descriptor_from_dict,
+    lwd_prepare_request,
+)
 
 if TYPE_CHECKING:
     from vllm.config.lwd.topology import LwdDiscovery
 
 LwdJsonGetter = Callable[[str, int, str, float], Mapping[str, Any]]
 LwdJsonPoster = Callable[[str, int, str, Mapping[str, Any], float], Mapping[str, Any]]
+LWD_SUPPORTED_PROTOCOLS_HEADER = "X-Lwd-Supported-Protocols"
+
+
+class LwdJsonResponse(dict[str, Any]):
+    def __init__(self, payload: Mapping[str, Any], supported_protocols: str | None):
+        super().__init__(payload)
+        self.supported_protocols = supported_protocols
 
 
 class LwdCloudScanner:
@@ -37,14 +50,14 @@ class LwdCloudScanner:
         self._discovery = discovery
         self._get_json = get_json
 
-    def scan_once(self) -> tuple[LwdCloudDescriptor, ...]:
+    def scan_once(self) -> tuple[LwdAnyCloudDescriptor, ...]:
         targets = self._targets()
         with ThreadPoolExecutor(
             max_workers=min(self._discovery.connect_concurrency, len(targets)),
             thread_name_prefix="lwd-cloud-discovery",
         ) as executor:
             found = tuple(executor.map(self._describe, targets))
-        by_name: dict[str, LwdCloudDescriptor] = {}
+        by_name: dict[str, LwdAnyCloudDescriptor] = {}
         for descriptor in found:
             if descriptor is None:
                 continue
@@ -72,20 +85,38 @@ class LwdCloudScanner:
                         targets.append(target)
         return tuple(targets)
 
-    def _describe(self, target: tuple[str, int]) -> LwdCloudDescriptor | None:
+    def _describe(self, target: tuple[str, int]) -> LwdAnyCloudDescriptor | None:
         addr, port = target
         timeout = self._discovery.connect_timeout
         try:
             raw = self._get_json(addr, port, "/v1/lwd/discovery", timeout)
-            if set(raw) != set(LwdCloudDescriptor.discovery_fields):
+            advertised = getattr(raw, "supported_protocols", None)
+            if advertised is None:
+                advertised = str(raw.get("protocol_version", ""))
+            version = lwd_select_protocol(advertised, (1, 2))
+            discovery_fields = (
+                LwdCloudDescriptor.discovery_fields
+                if version == 1
+                else LwdHixlDescriptor.discovery_fields
+            )
+            if set(raw) != set(discovery_fields):
                 raise ValueError("[LWD] invalid cloud discovery response")
-            if raw["coord_addr"] != addr or raw["coord_port"] != port:
+            if version == 1 and (
+                raw["coord_addr"] != addr or raw["coord_port"] != port
+            ):
                 raise ValueError("[LWD] cloud discovery endpoint mismatch")
             described = self._get_json(addr, port, "/v1/lwd/descriptor", timeout)
         except (OSError, TimeoutError):
             return None
-        descriptor = LwdCloudDescriptor.from_dict(described)
-        for field in LwdCloudDescriptor.discovery_fields:
+        if version == 2:
+            descriptor = lwd_descriptor_from_dict(
+                described, coord_addr=addr, coord_port=port
+            )
+        else:
+            descriptor = lwd_descriptor_from_dict(described)
+        if descriptor.protocol_version != version:
+            raise ValueError("[LWD] discovery and descriptor protocol versions differ")
+        for field in discovery_fields:
             if raw[field] != getattr(descriptor, field):
                 raise ValueError("[LWD] discovery and descriptor responses conflict")
         return descriptor
@@ -95,9 +126,10 @@ def lwd_get_json(addr: str, port: int, path: str, timeout: float) -> Mapping[str
     host = f"[{addr}]" if ":" in addr else addr
     with urlopen(f"http://{host}:{port}{path}", timeout=timeout) as response:
         payload = json.load(response)
+        supported_protocols = response.headers.get(LWD_SUPPORTED_PROTOCOLS_HEADER)
     if not isinstance(payload, dict):
         raise ValueError("[LWD] membership response must be a JSON object")
-    return payload
+    return LwdJsonResponse(payload, supported_protocols)
 
 
 def lwd_post_json(
@@ -119,10 +151,10 @@ def lwd_post_json(
 
 class LwdEdgeConnectionDriver(Protocol):
     def prepare(
-        self, descriptor: LwdCloudDescriptor, request: LwdPrepareRequest
+        self, descriptor: LwdAnyCloudDescriptor, request: LwdAnyPrepareRequest
     ) -> None: ...
 
-    def connect(self, key: LwdConnectionKey, request: LwdPrepareRequest) -> None: ...
+    def connect(self, key: LwdConnectionKey, request: LwdAnyPrepareRequest) -> None: ...
 
     def on_ready(self, view: LwdEdgeView) -> None: ...
 
@@ -305,7 +337,7 @@ class LwdEdgeDiscovery:
             for endpoint in view.descriptor.dp
         )
 
-    def _preconnect(self, descriptor: LwdCloudDescriptor) -> None:
+    def _preconnect(self, descriptor: LwdAnyCloudDescriptor) -> None:
         current = self._membership.view(descriptor.cloud_name)
         if current is not None and current.descriptor != descriptor:
             self._schedule_release(current, "replacement")
@@ -316,16 +348,11 @@ class LwdEdgeDiscovery:
             return
         session = self._sessions.setdefault(descriptor.cloud_name, uuid.uuid4().hex)
         view = self._membership.prepare(descriptor, session)
-        request = LwdPrepareRequest(
-            protocol_version=descriptor.protocol_version,
+        request = lwd_prepare_request(
+            descriptor,
             edge_name=self._membership.edge_name,
             edge_boot_id=self._membership.edge_boot_id,
-            cloud_name=descriptor.cloud_name,
-            cloud_boot_id=descriptor.boot_id,
-            descriptor_revision=descriptor.descriptor_revision,
-            dp_indices=tuple(endpoint.dp_idx for endpoint in descriptor.dp),
             session=session,
-            capability_digest=descriptor.capability_digest,
         )
         self._driver.prepare(descriptor, request)
         pending = [

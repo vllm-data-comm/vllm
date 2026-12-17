@@ -7,8 +7,14 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
-from .lwd_protocol import LwdCloudDescriptor, LwdPrepareRequest
+from .lwd_hixl_protocol import LwdHixlDescriptor, LwdHixlDPTransport
+from .lwd_wire import (
+    LwdAnyCloudDescriptor,
+    LwdAnyPrepareRequest,
+    lwd_bind_request,
+)
 
 
 class LwdMembershipError(RuntimeError):
@@ -26,13 +32,57 @@ class LwdSessionState(str, Enum):
 class LwdPrepareResponse:
     status: LwdSessionState
     session: str
+    protocol_version: int = 1
+    dp_transports: tuple[LwdHixlDPTransport, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "status": self.status.value,
+            "session": self.session,
+        }
+        if self.protocol_version == 2:
+            result["protocol_version"] = 2
+            result["dp_transports"] = [
+                transport.to_dict() for transport in self.dp_transports
+            ]
+        return result
+
+    @classmethod
+    def from_dict(
+        cls, raw: Any, *, descriptor: LwdAnyCloudDescriptor
+    ) -> LwdPrepareResponse:
+        if descriptor.protocol_version == 1:
+            if not isinstance(raw, dict) or set(raw) != {"status", "session"}:
+                raise ValueError("[LWD] invalid v1 membership response")
+            return cls(LwdSessionState(raw["status"]), raw["session"])
+        if not isinstance(raw, dict) or set(raw) != {
+            "protocol_version",
+            "status",
+            "session",
+            "dp_transports",
+        }:
+            raise ValueError("[LWD] invalid v2 membership response")
+        if raw["protocol_version"] != 2 or not isinstance(raw["dp_transports"], list):
+            raise ValueError("[LWD] invalid v2 membership response")
+        if not isinstance(descriptor, LwdHixlDescriptor):
+            raise ValueError("[LWD] v2 response requires a v2 descriptor")
+        return cls(
+            LwdSessionState(raw["status"]),
+            raw["session"],
+            protocol_version=2,
+            dp_transports=tuple(
+                LwdHixlDPTransport.from_dict(item, descriptor=descriptor)
+                for item in raw["dp_transports"]
+            ),
+        )
 
 
 @dataclass
 class _LwdCloudSession:
-    request: LwdPrepareRequest
+    request: LwdAnyPrepareRequest
     ready_dps: set[int] = field(default_factory=set)
     released_dps: set[int] = field(default_factory=set)
+    dp_transports: dict[int, LwdHixlDPTransport] = field(default_factory=dict)
     draining: bool = False
 
     @property
@@ -43,36 +93,51 @@ class _LwdCloudSession:
             return LwdSessionState.READY
         return LwdSessionState.PRECONNECTING
 
+    def response(self) -> LwdPrepareResponse:
+        return LwdPrepareResponse(
+            self.status,
+            self.request.session,
+            protocol_version=self.request.protocol_version,
+            dp_transports=tuple(
+                self.dp_transports[index] for index in sorted(self.dp_transports)
+            ),
+        )
+
 
 class LwdLocalCloud:
-    def __init__(self, descriptor: LwdCloudDescriptor) -> None:
+    def __init__(self, descriptor: LwdAnyCloudDescriptor) -> None:
         self.descriptor = descriptor
         self._self_ready = False
         self._sessions: dict[str, _LwdCloudSession] = {}
-        self._released: dict[str, LwdPrepareRequest] = {}
+        self._released: dict[str, LwdAnyPrepareRequest] = {}
         self._lock = threading.RLock()
 
     def set_self_ready(self) -> None:
         with self._lock:
             self._self_ready = True
 
-    def describe(self) -> LwdCloudDescriptor:
+    def describe(self) -> LwdAnyCloudDescriptor:
         with self._lock:
             if not self._self_ready:
                 raise LwdMembershipError("NOT_READY: cloud is still starting")
             return self.descriptor
 
-    def status(self, request: LwdPrepareRequest) -> LwdPrepareResponse:
+    def status(self, request: LwdAnyPrepareRequest) -> LwdPrepareResponse:
+        request = lwd_bind_request(request, self.descriptor)
         with self._lock:
             if (
                 request.edge_name not in self._sessions
                 and self._released.get(request.edge_name) == request
             ):
-                return LwdPrepareResponse(LwdSessionState.DOWN, request.session)
-            session = self._require_session(request)
-            return LwdPrepareResponse(session.status, session.request.session)
+                return LwdPrepareResponse(
+                    LwdSessionState.DOWN,
+                    request.session,
+                    protocol_version=request.protocol_version,
+                )
+            return self._require_session(request).response()
 
-    def prepare(self, request: LwdPrepareRequest) -> LwdPrepareResponse:
+    def prepare(self, request: LwdAnyPrepareRequest) -> LwdPrepareResponse:
+        request = lwd_bind_request(request, self.descriptor)
         with self._lock:
             self._check_descriptor(request)
             if not self._self_ready:
@@ -89,17 +154,31 @@ class LwdLocalCloud:
                 if existing.request.edge_boot_id == request.edge_boot_id:
                     if existing.draining:
                         raise LwdMembershipError("DRAINING session cannot be reused")
-                    return LwdPrepareResponse(existing.status, existing.request.session)
+                    return existing.response()
                 existing.draining = True
-                return LwdPrepareResponse(
-                    LwdSessionState.DRAINING, existing.request.session
-                )
+                return existing.response()
             session = _LwdCloudSession(request)
             self._sessions[request.edge_name] = session
             self._released.pop(request.edge_name, None)
-            return LwdPrepareResponse(session.status, request.session)
+            return session.response()
 
-    def draining_request(self, edge_name: str) -> LwdPrepareRequest | None:
+    def set_dp_transport(
+        self, request: LwdAnyPrepareRequest, transport: LwdHixlDPTransport
+    ) -> None:
+        request = lwd_bind_request(request, self.descriptor)
+        if not isinstance(self.descriptor, LwdHixlDescriptor):
+            raise LwdMembershipError("v1 sessions have no HIXL transport")
+        transport.arena(self.descriptor)
+        with self._lock:
+            session = self._require_session(request)
+            if session.draining:
+                raise LwdMembershipError("DRAINING session cannot set transport")
+            existing = session.dp_transports.get(transport.dp_idx)
+            if existing is not None and existing != transport:
+                raise LwdMembershipError("session transport cannot change")
+            session.dp_transports[transport.dp_idx] = transport
+
+    def draining_request(self, edge_name: str) -> LwdAnyPrepareRequest | None:
         with self._lock:
             session = self._sessions.get(edge_name)
             if session is None or not session.draining:
@@ -107,18 +186,22 @@ class LwdLocalCloud:
             return session.request
 
     def report_dp_ready(
-        self, request: LwdPrepareRequest, dp_idx: int
+        self, request: LwdAnyPrepareRequest, dp_idx: int
     ) -> LwdPrepareResponse:
+        request = lwd_bind_request(request, self.descriptor)
         with self._lock:
             session = self._require_session(request)
             if session.draining:
                 raise LwdMembershipError("DRAINING session cannot become READY")
             if dp_idx not in request.dp_indices:
                 raise LwdMembershipError("unknown DP")
+            if request.protocol_version == 2 and dp_idx not in session.dp_transports:
+                raise LwdMembershipError("HIXL DP transport is not available")
             session.ready_dps.add(dp_idx)
-            return LwdPrepareResponse(session.status, session.request.session)
+            return session.response()
 
-    def release(self, request: LwdPrepareRequest) -> LwdSessionState:
+    def release(self, request: LwdAnyPrepareRequest) -> LwdSessionState:
+        request = lwd_bind_request(request, self.descriptor)
         with self._lock:
             if (
                 request.edge_name not in self._sessions
@@ -130,8 +213,9 @@ class LwdLocalCloud:
             return session.status
 
     def report_dp_released(
-        self, request: LwdPrepareRequest, dp_idx: int
+        self, request: LwdAnyPrepareRequest, dp_idx: int
     ) -> LwdSessionState:
+        request = lwd_bind_request(request, self.descriptor)
         with self._lock:
             session = self._require_session(request)
             if not session.draining:
@@ -145,7 +229,7 @@ class LwdLocalCloud:
                 return LwdSessionState.DOWN
             return session.status
 
-    def _check_descriptor(self, request: LwdPrepareRequest) -> None:
+    def _check_descriptor(self, request: LwdAnyPrepareRequest) -> None:
         if request.cloud_name != self.descriptor.cloud_name:
             raise LwdMembershipError("cloud name mismatch")
         if request.cloud_boot_id != self.descriptor.boot_id:
@@ -158,7 +242,7 @@ class LwdLocalCloud:
             raise LwdMembershipError("PREPARE must cover every cloud DP")
 
     def _check_incarnation(
-        self, existing: _LwdCloudSession, request: LwdPrepareRequest
+        self, existing: _LwdCloudSession, request: LwdAnyPrepareRequest
     ) -> None:
         old = existing.request
         if old.edge_boot_id == request.edge_boot_id and old.session != request.session:
@@ -168,7 +252,7 @@ class LwdLocalCloud:
         if old != request:
             raise LwdMembershipError("session fields cannot change")
 
-    def _require_session(self, request: LwdPrepareRequest) -> _LwdCloudSession:
+    def _require_session(self, request: LwdAnyPrepareRequest) -> _LwdCloudSession:
         existing = self._sessions.get(request.edge_name)
         if existing is None or existing.request != request:
             raise LwdMembershipError("fenced or unknown session")
@@ -177,7 +261,7 @@ class LwdLocalCloud:
 
 @dataclass(frozen=True)
 class LwdEdgeView:
-    descriptor: LwdCloudDescriptor
+    descriptor: LwdAnyCloudDescriptor
     session: str
 
 
@@ -194,7 +278,7 @@ class LwdEdgeMembership:
         with self._lock:
             return tuple(sorted(self._views))
 
-    def discover(self, descriptor: LwdCloudDescriptor) -> LwdEdgeView:
+    def discover(self, descriptor: LwdAnyCloudDescriptor) -> LwdEdgeView:
         with self._lock:
             existing = self._views.get(descriptor.cloud_name)
             if existing is not None:
@@ -206,7 +290,7 @@ class LwdEdgeMembership:
             self._ready[descriptor.cloud_name] = set()
             return view
 
-    def prepare(self, descriptor: LwdCloudDescriptor, session: str) -> LwdEdgeView:
+    def prepare(self, descriptor: LwdAnyCloudDescriptor, session: str) -> LwdEdgeView:
         with self._lock:
             current = self.discover(descriptor)
             if current.session and current.session != session:
