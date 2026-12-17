@@ -140,29 +140,23 @@ def _content_types(tag_json: str) -> set[str]:
 @pytest.fixture(scope="module")
 def parser(tokenizer: MockCohereTokenizer) -> CohereCommandParser:
     """Parser configured with a supported Cohere architecture."""
-    parser = make_parser(
+    return make_parser(
         tokenizer, "cohere_command4", model_config=_model_config("Cohere2ForCausalLM")
     )
-    assert isinstance(parser, CohereCommandParser)
-    return parser
 
 
 @pytest.fixture(scope="module")
 def parser_no_model_config(tokenizer: MockCohereTokenizer) -> CohereCommandParser:
     """Parser with no ``model_config`` (cannot resolve architecture)."""
-    parser = make_parser(tokenizer, "cohere_command4")
-    assert isinstance(parser, CohereCommandParser)
-    return parser
+    return make_parser(tokenizer, "cohere_command4")
 
 
 @pytest.fixture(scope="module")
 def parser_unsupported_arch(tokenizer: MockCohereTokenizer) -> CohereCommandParser:
     """Parser configured with an architecture that has no structural tag style."""
-    parser = make_parser(
+    return make_parser(
         tokenizer, "cohere_command4", model_config=_model_config("LlamaForCausalLM")
     )
-    assert isinstance(parser, CohereCommandParser)
-    return parser
 
 
 class TestAdjustRequestPassthrough:

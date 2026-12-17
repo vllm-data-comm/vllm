@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import multiprocessing
 import types
-from unittest.mock import patch
 
 import pytest
 
@@ -23,28 +22,24 @@ def _test_oink_availability_impl(
 
     # Mock device capability (class method, override on class)
     dc = platforms.interface.DeviceCapability(*device_capability)
-    with patch.object(
-        platforms.current_platform.__class__,
-        "get_device_capability",
-        lambda device_id=0: dc,
-    ):
-        # Mock oink ops
-        oink_ops = types.SimpleNamespace()
-        if has_rmsnorm:
-            oink_ops.rmsnorm = lambda x, w, eps: x
-        if has_fused_add_rms_norm:
-            oink_ops.fused_add_rms_norm = lambda x, residual, w, eps: None
+    platforms.current_platform.__class__.get_device_capability = lambda device_id=0: dc
 
-        torch.ops.oink = oink_ops
+    # Mock oink ops
+    oink_ops = types.SimpleNamespace()
+    if has_rmsnorm:
+        oink_ops.rmsnorm = lambda x, w, eps: x
+    if has_fused_add_rms_norm:
+        oink_ops.fused_add_rms_norm = lambda x, residual, w, eps: None
 
-        # Now import vllm modules with mocks in place (fresh import with mocked
-        # platform)
-        import vllm.kernels.oink_ops  # noqa: F401
-        from vllm.ir.ops import fused_add_rms_norm, rms_norm
+    torch.ops.oink = oink_ops
 
-        # Verify support checks
-        assert rms_norm.impls["oink"].supported is expected_available
-        assert fused_add_rms_norm.impls["oink"].supported is expected_fused
+    # Now import vllm modules with mocks in place (fresh import with mocked platform)
+    import vllm.kernels.oink_ops  # noqa: F401
+    from vllm.ir.ops import fused_add_rms_norm, rms_norm
+
+    # Verify support checks
+    assert rms_norm.impls["oink"].supported is expected_available
+    assert fused_add_rms_norm.impls["oink"].supported is expected_fused
 
 
 @pytest.mark.parametrize(

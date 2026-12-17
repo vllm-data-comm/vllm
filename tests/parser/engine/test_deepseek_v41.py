@@ -45,7 +45,6 @@ def parser_for(tokenizer, controls):
         reasoning_parser_name="deepseek_v41",
         enable_auto_tools=True,
     )
-    assert cls is not None
     return cls(tokenizer, chat_template_kwargs=controls)
 
 
@@ -134,7 +133,6 @@ def test_reasoning_adapter_controls_and_usage(
 
 def test_python_argument_conversion_and_partial_values():
     converter = deepseek_v41_config().arg_converter
-    assert converter is not None
     raw = (
         '<｜DSML｜ parameter name="object" string="false">'
         '{"a": [true, null]}</｜DSML｜ parameter>'

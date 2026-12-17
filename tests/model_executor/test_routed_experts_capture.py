@@ -76,7 +76,7 @@ def _capturer_with_buffer(
 class DummyRouter(BaseRouter):
     @property
     def routing_method_type(self) -> RoutingMethodType:
-        return RoutingMethodType.TopK
+        return RoutingMethodType.FUSED_TOPK
 
     def _compute_routing(
         self, hidden_states, router_logits, indices_type, *, input_ids=None

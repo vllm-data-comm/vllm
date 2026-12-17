@@ -36,7 +36,7 @@ class StreamingInput:
     where inputs are provided via an async generator.
     """
 
-    prompt: PromptType | EngineInput
+    prompt: EngineInput
     sampling_params: SamplingParams | None = None
 
 

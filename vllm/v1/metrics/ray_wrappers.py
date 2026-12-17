@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
 import time
-from typing import Self
 
 from vllm.distributed.kv_transfer.kv_connector.v1.metrics import KVConnectorProm
 from vllm.v1.metrics.loggers import PrometheusStatLogger
@@ -59,7 +58,7 @@ class RayPrometheusMetric:
 
         return {k: v if isinstance(v, str) else str(v) for k, v in labelskwargs.items()}
 
-    def labels(self, *labels, **labelskwargs) -> Self:
+    def labels(self, *labels, **labelskwargs) -> "RayPrometheusMetric":
         if self._is_labeled:
             raise ValueError("labels() cannot be called on an already-labeled metric.")
         clone = copy.copy(self)

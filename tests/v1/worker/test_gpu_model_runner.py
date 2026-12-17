@@ -56,7 +56,6 @@ from vllm.v1.kv_cache_interface import (
     FullAttentionSpec,
     KVCacheConfig,
     KVCacheGroupSpec,
-    KVCacheSpec,
     KVCacheTensor,
 )
 from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT
@@ -343,7 +342,7 @@ def test_select_common_block_size_accepts_rocm_sparse_block_size_16(monkeypatch)
 
     selected_size = select_common_block_size(
         16,
-        [DeepseekV32IndexerBackend, ROCMAiterMLASparseBackend],  # type: ignore[type-abstract]  # not instantiated
+        [DeepseekV32IndexerBackend, ROCMAiterMLASparseBackend],
     )
     assert selected_size == 16
 
@@ -394,10 +393,8 @@ def test_sample_tokens_receives_pp_sampled_ids_only_on_non_last_rank(
         nonlocal receive_calls
         receive_calls += 1
 
-    monkeypatch.setattr(
-        runner,
-        "_pp_receive_prev_sampled_token_ids_to_input_batch",
-        receive_prev_sampled_token_ids,
+    runner._pp_receive_prev_sampled_token_ids_to_input_batch = (
+        receive_prev_sampled_token_ids
     )
     monkeypatch.setattr(
         gpu_model_runner_module,
@@ -448,9 +445,7 @@ def _mock_backend(supported: list, *, exact: bool = False):
             return "MOCK_EXACT" if exact else "MOCK"
 
         @staticmethod
-        def get_supported_kernel_block_sizes(
-            kv_cache_spec: KVCacheSpec | None = None,
-        ) -> list[int | MultipleOf]:
+        def get_supported_kernel_block_sizes(kv_cache_spec=None):
             return list(supported)
 
         if exact:
@@ -1704,9 +1699,8 @@ def test_input_batch_reinitialized_after_late_interleave_adjustment(monkeypatch)
         logitsprocs=None,
         logitsprocs_need_output_token_ids=False,
     )
-    jit_warmup_registry = Mock()
-    jit_warmup_registry.activate.return_value = nullcontext()
-    runner.jit_warmup_registry = jit_warmup_registry  # type: ignore[attr-defined]  # set by JitWarmupRegistry.capture
+    runner.jit_warmup_registry = Mock()
+    runner.jit_warmup_registry.activate.return_value = nullcontext()
 
     spec = SimpleNamespace(
         block_size=16,
