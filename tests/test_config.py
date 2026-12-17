@@ -3732,48 +3732,34 @@ def test_dual_key_gumbel_requires_probabilistic_drafting():
         config._check_supports_watermarking()
 
 
-@pytest.mark.parametrize(
-    ("method", "parallel_drafting"),
-    [
-        ("eagle", False),
-        ("eagle3", False),
-        ("mtp", False),
-        ("dspark", True),
-        ("dflash", True),
-    ],
-)
-def test_dual_key_gumbel_supports_probabilistic_speculative_decoding(
-    method, parallel_drafting
-):
+@pytest.mark.parametrize("method", ["eagle", "eagle3", "mtp"])
+def test_dual_key_gumbel_supports_probabilistic_speculative_decoding(method):
     config = _watermarked_vllm_config()
     config.watermark_config = WatermarkConfig(algorithm="dual_key_gumbel", key=42)
     config.speculative_config = SimpleNamespace(
         method=method,
         draft_sample_method="probabilistic",
         rejection_sample_method="standard",
-        parallel_drafting=parallel_drafting,
+        parallel_drafting=False,
     )
 
     config._check_supports_watermarking()
 
 
-@pytest.mark.parametrize("architecture", ["DFlash2DraftModel", "LiLiCorrDraftModel"])
-def test_dual_key_gumbel_rejects_dflash_candidate_drafts(architecture):
+def test_dual_key_gumbel_supports_dspark():
     config = _watermarked_vllm_config()
     config.watermark_config = WatermarkConfig(algorithm="dual_key_gumbel", key=42)
     config.speculative_config = SimpleNamespace(
-        method="dflash",
+        method="dspark",
         draft_sample_method="probabilistic",
         rejection_sample_method="standard",
         parallel_drafting=True,
-        draft_model_config=SimpleNamespace(architectures=[architecture]),
     )
 
-    with pytest.raises(ValueError, match="candidate-head drafters"):
-        config._check_supports_watermarking()
+    config._check_supports_watermarking()
 
 
-def test_dual_key_gumbel_rejects_unsupported_speculative_method():
+def test_dual_key_gumbel_rejects_non_autoregressive_speculation():
     config = _watermarked_vllm_config()
     config.watermark_config = WatermarkConfig(algorithm="dual_key_gumbel", key=42)
     config.speculative_config = SimpleNamespace(
@@ -3783,7 +3769,7 @@ def test_dual_key_gumbel_rejects_unsupported_speculative_method():
         parallel_drafting=False,
     )
 
-    with pytest.raises(ValueError, match="Watermarking supports only"):
+    with pytest.raises(ValueError, match="autoregressive model-based"):
         config._check_supports_watermarking()
 
 
