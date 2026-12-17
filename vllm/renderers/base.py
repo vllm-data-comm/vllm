@@ -362,7 +362,7 @@ class BaseRenderer(ABC, Generic[_T]):
         no-op if the background warmup — or a prior reset_mm_cache that joined
         it — already ran it.
         """
-        from vllm.exceptions import ChatTemplateResolutionError
+        from vllm.renderers.chat_utils import ChatTemplateResolutionError
 
         if self.tokenizer is None:
             # e.g. LWD cloud: skip_tokenizer_init=True, rendering happens on the
