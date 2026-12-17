@@ -235,16 +235,13 @@ def test_openapi_stateless(case: schemathesis.Case):
     }.get(key, DEFAULT_TIMEOUT_SECONDS)
 
     # No need to verify SSL certificate for localhost
-    unsupported_decisions = case.operation.path in {
-        "/v1/systemone",
-        "/v1/decisions",
-    }
+    systemone = case.operation.path == "/v1/systemone"
     response = case.call_and_validate(
         verify=False,
         timeout=timeout,
         headers={"Content-Type": "application/json"},
-        excluded_checks=[not_a_server_error] if unsupported_decisions else None,
+        excluded_checks=[not_a_server_error] if systemone else None,
     )
-    if unsupported_decisions:
-        # SmolVLM does not support either decision endpoint.
+    if systemone:
+        # SmolVLM does not support structured decisions.
         assert response.status_code < 500 or response.status_code == 501
