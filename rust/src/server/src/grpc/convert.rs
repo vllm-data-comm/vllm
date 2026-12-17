@@ -4,14 +4,13 @@
 //! Conversion between gRPC protobuf types and internal `vllm-text`
 //! request/response types.
 
+use thiserror_ext::AsReport as _;
 use tonic::Status;
 use uuid::Uuid;
 use vllm_engine_core_client::protocol::kv_hints::{KvHintAction, KvHintsEnvelope};
 use vllm_engine_core_client::protocol::output::StopReason;
 use vllm_engine_core_client::protocol::request::ReasoningParserKwargs;
-use vllm_engine_core_client::protocol::structured_outputs::{
-    StructuredOutputBackend, StructuredOutputsParams,
-};
+use vllm_engine_core_client::protocol::structured_outputs::StructuredOutputsParams;
 use vllm_text::{
     DecodedLogprobs, DecodedPromptLogprobs, FinishReason, Finished, Prompt, PromptTruncation,
     PromptTruncationLimit, SamplingParams, TextDecodeOptions, TextRequest, TruncationSide,
@@ -276,8 +275,6 @@ fn candidate_logprob_spec(
     }
 }
 
-/// EngineCore compiles every request with the backend of the first one it sees,
-/// so all gRPC constraints use xgrammar.
 fn convert_structured_output(
     d: &pb::DecodingParameters,
 ) -> Result<Option<StructuredOutputsParams>, Status> {
@@ -286,7 +283,7 @@ fn convert_structured_output(
         Some(so) => so,
     };
     use pb::decoding_parameters::StructuredOutput;
-    let mut params = match so {
+    let params = match so {
         StructuredOutput::Json(schema) => {
             let json: serde_json::Value = serde_json::from_str(schema)
                 .map_err(|e| Status::invalid_argument(format!("invalid json schema: {e}")))?;
@@ -303,7 +300,9 @@ fn convert_structured_output(
             StructuredOutputsParams::structural_tag(tag.clone())
         }
     };
-    params.backend = StructuredOutputBackend::Xgrammar;
+    params
+        .validate()
+        .map_err(|error| Status::invalid_argument(error.to_report_string()))?;
     Ok(Some(params))
 }
 
@@ -575,8 +574,7 @@ mod tests {
 
     use super::pb::finish_info::{FinishReason as PbFinishReason, StopReason as PbStopReason};
     use super::{
-        ResponseOpts, Status, StructuredOutputBackend, StructuredOutputsParams,
-        json_to_proto_struct, pb, to_finish_info, to_sequence_output, to_text_request,
+        ResponseOpts, json_to_proto_struct, pb, to_finish_info, to_sequence_output, to_text_request,
     };
 
     fn base_request() -> pb::GenerateRequest {
@@ -761,41 +759,18 @@ mod tests {
         assert_eq!(text.sampling_params.temperature, Some(0.0));
     }
 
-    fn lower_structured_output(
-        so: super::pb::decoding_parameters::StructuredOutput,
-    ) -> Result<StructuredOutputsParams, Status> {
+    #[test]
+    fn grpc_rejects_empty_grammar_before_engine() {
+        use super::pb::decoding_parameters::StructuredOutput;
         let req = pb::GenerateRequest {
             decoding: Some(pb::DecodingParameters {
-                structured_output: Some(so),
+                structured_output: Some(StructuredOutput::Grammar("  ".to_string())),
                 ..Default::default()
             }),
             ..base_request()
         };
-        Ok(to_text_request(req, false, &["test-model".to_string()])?
-            .sampling_params
-            .structured_outputs
-            .expect("structured outputs set"))
-    }
-
-    #[test]
-    fn grpc_structured_outputs_use_xgrammar() {
-        use super::pb::decoding_parameters::StructuredOutput;
-        for so in [
-            StructuredOutput::Json(r#"{"type": "object"}"#.to_string()),
-            StructuredOutput::JsonObject(true),
-            StructuredOutput::Regex("[a-z]+".to_string()),
-            StructuredOutput::Grammar(r#"root ::= "a""#.to_string()),
-            StructuredOutput::Choice(super::pb::decoding_parameters::StringChoices {
-                choices: vec!["a".to_string()],
-            }),
-            StructuredOutput::StructuralTag(
-                r#"{"type": "structural_tag", "format": {"type": "const_string", "value": "x"}}"#
-                    .to_string(),
-            ),
-        ] {
-            let params = lower_structured_output(so.clone()).expect("convert ok");
-            assert_eq!(params.backend, StructuredOutputBackend::Xgrammar, "{so:?}");
-        }
+        let err = to_text_request(req, false, &["test-model".to_string()]).unwrap_err();
+        assert!(err.message().contains("grammar cannot be an empty string"));
     }
 
     #[test]

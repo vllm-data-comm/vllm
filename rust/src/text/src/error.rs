@@ -77,8 +77,7 @@ impl Error {
             | Self::Llm(LlmError::EmptyPromptTokenIds { .. })
             | Self::Llm(LlmError::EngineCoreClient(
                 EngineCoreError::InvalidDataParallelRank { .. },
-            ))
-            | Self::EngineCore(EngineCoreError::InvalidStructuredOutputsParams { .. }) => true,
+            )) => true,
             _ => false,
         }
     }
