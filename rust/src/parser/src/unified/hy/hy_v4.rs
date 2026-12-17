@@ -76,8 +76,7 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
-    use vllm_tokenizer::Tokenizer;
-    use vllm_tokenizer::test_utils::{TestTokenizer, decode_chunks};
+    use vllm_tokenizer::{DecodedText, Tokenizer, test_utils::TestTokenizer};
     use xgrammar_structural_tag::{StructuralTag, ToolChoice};
 
     use super::{HyV4UnifiedParser, UnifiedParser};
@@ -131,7 +130,7 @@ mod tests {
     fn parses_suffixed_reasoning_and_compact_tool_calls_as_one_stream() {
         let tokenizer = Arc::new(tokenizer());
         let think_start_id = tokenizer.token_to_id("<think:opensource>").unwrap();
-        let mut parser = HyV4UnifiedParser::new(&tools(), tokenizer.clone()).unwrap();
+        let mut parser = HyV4UnifiedParser::new(&tools(), tokenizer).unwrap();
         parser.initialize(&[think_start_id]).unwrap();
 
         let chunks = [
@@ -143,17 +142,15 @@ mod tests {
             "</tool_call:opensource></tool_calls:opensource>",
         ];
         let mut output = UnifiedParserOutput::default();
-        for chunk in decode_chunks(tokenizer.as_ref(), &chunks) {
-            parser.parse_into(chunk, &mut output).unwrap();
+        for chunk in chunks {
+            parser.parse_into(DecodedText::unattributed(chunk), &mut output).unwrap();
         }
         output.append(parser.finish().unwrap());
 
         assert_eq!(
             output.events,
             vec![
-                UnifiedParserEvent::Reasoning(
-                    decode_chunks(tokenizer.as_ref(), &["reasoning"]).remove(0),
-                ),
+                UnifiedParserEvent::Reasoning(DecodedText::unattributed("reasoning")),
                 UnifiedParserEvent::Text("answer".to_string()),
                 UnifiedParserEvent::ToolCall(crate::tool::ToolCallDelta {
                     tool_index: 0,
