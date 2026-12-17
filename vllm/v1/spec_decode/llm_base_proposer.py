@@ -1481,9 +1481,9 @@ class SpecDecodeBaseProposer:
                 # width check does not apply to them.
                 draft_embed = self.model.model.embed_tokens
                 # Guard with isinstance so non-Tensor weights (e.g. in tests)
-                # and drafts built without an embedding are not affected.
+                # are not affected — mirrors the weight-equality check above.
                 if isinstance(target_embed_tokens.weight, torch.Tensor) and isinstance(
-                    getattr(draft_embed, "weight", None), torch.Tensor
+                    draft_embed.weight, torch.Tensor
                 ):
                     target_dim = target_embed_tokens.weight.shape[-1]
                     draft_dim = draft_embed.weight.shape[-1]
