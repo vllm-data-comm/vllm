@@ -1,8 +1,8 @@
-group: Models - Distributed Intel
+group: Models - Distributed
 depends_on: 
   - image-build-xpu
 steps:
-- label: ":intel: (BMG) Distributed Model Tests"
+- label: Distributed Model Tests (2 GPUs)
   key: distributed-model-tests-2-gpus
   timeout_in_minutes: 65
   device: intel_gpu

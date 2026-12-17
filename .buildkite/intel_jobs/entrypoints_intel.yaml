@@ -1,4 +1,4 @@
-group: Entrypoints Intel
+group: Entrypoints
 depends_on:
   - image-build-xpu
 steps:

@@ -1,8 +1,8 @@
-group: Quantization Intel
+group: Quantization
 depends_on:
   - image-build-xpu
 steps:
-- label: ":intel: (BMG) Quantization"
+- label: Quantization
   key: quantization
   timeout_in_minutes: 30
   env:
