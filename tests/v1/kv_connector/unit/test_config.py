@@ -5,12 +5,7 @@
 
 import pytest
 
-from vllm.config import (
-    CacheConfig,
-    KVTransferConfig,
-    ParallelConfig,
-    VllmConfig,
-)
+from vllm.config import CacheConfig, KVTransferConfig, ParallelConfig, VllmConfig
 from vllm.distributed.kv_transfer.kv_connector.factory import KVConnectorFactory
 
 pytestmark = pytest.mark.cpu_test
@@ -85,7 +80,6 @@ def test_kv_connector(
         return
 
     kv_transfer_config = vllm_config.kv_transfer_config
-    assert kv_transfer_config is not None
     kv_connector_extra_config = kv_transfer_config.kv_connector_extra_config
 
     assert kv_transfer_config.kv_connector == expected_backend
@@ -210,7 +204,6 @@ def test_kv_offloading_size_only_uses_native_default():
     )
 
     kv_transfer_config = vllm_config.kv_transfer_config
-    assert kv_transfer_config is not None
     kv_connector_extra_config = kv_transfer_config.kv_connector_extra_config
     assert kv_transfer_config.kv_connector == "OffloadingConnector"
     assert kv_transfer_config.kv_role == "kv_both"
