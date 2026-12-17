@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 import torch
 
 from vllm.config import VllmConfig
-from vllm.config.speculative import XPRESS_ARCHITECTURES
 
 if TYPE_CHECKING:
     from vllm.v1.worker.gpu.states import RequestState
@@ -26,20 +25,15 @@ def init_speculator(
 
         return ExtractHiddenStatesSpeculator(vllm_config, device)
     elif speculative_config.method == "dflash":
-        architectures = speculative_config.draft_model_config.architectures
-        if any(arch in XPRESS_ARCHITECTURES for arch in architectures):
-            from vllm.v1.worker.gpu.spec_decode.xpress.speculator import (
-                XPressSpeculator,
-            )
-
-            return XPressSpeculator(vllm_config, device)
-        if "LiLiCorrDraftModel" in architectures:
+        if "LiLiCorrDraftModel" in speculative_config.draft_model_config.architectures:
             from vllm.v1.worker.gpu.spec_decode.lilicorr.speculator import (
                 LiLiCorrSpeculator,
             )
 
             return LiLiCorrSpeculator(vllm_config, device)
-        if {"DFlash2DraftModel", "DFlash2BeamDraftModel"}.intersection(architectures):
+        if {"DFlash2DraftModel", "DFlash2BeamDraftModel"}.intersection(
+            speculative_config.draft_model_config.architectures
+        ):
             from vllm.v1.worker.gpu.spec_decode.dflash2.speculator import (
                 DFlash2Speculator,
             )
