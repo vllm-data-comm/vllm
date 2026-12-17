@@ -42,7 +42,6 @@ SILENT_GROUPS = [
     "tests/entrypoints/serve",
     "tests/entrypoints/tool_parsers",
     "tests/entrypoints/unit_tests",
-    "tests/entrypoints/common",
     "tests/kernels/attention",
     "tests/kernels/core",
     "tests/kernels/helion",
