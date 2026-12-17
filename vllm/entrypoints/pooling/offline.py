@@ -202,8 +202,8 @@ class PoolingOfflineMixin(OfflineInferenceMixin):
         pooling_params: PoolingParams | Sequence[PoolingParams] | None = None,
         lora_request: list[LoRARequest] | LoRARequest | None = None,
         tokenization_kwargs: dict[str, Any] | None = None,
-    ) -> list[EmbeddingRequestOutput] | list[PoolingRequestOutput]:
-        """Generate embeddings using the model's configured pooling task.
+    ) -> list[EmbeddingRequestOutput]:
+        """Generate an embedding vector for each prompt.
 
         This class automatically batches the given prompts, considering
         the memory constraint. For the best performance, put all of your prompts
@@ -223,11 +223,8 @@ class PoolingOfflineMixin(OfflineInferenceMixin):
             tokenization_kwargs: Overrides for `tokenizer.encode`.
 
         Returns:
-            For `embed`, `EmbeddingRequestOutput` objects with one vector per
-            prompt in `outputs.embedding`. For `token_embed`,
-            `PoolingRequestOutput` objects with a matrix in `outputs.data`.
-            Rows are token vectors, or chunk vectors when late chunking is
-            enabled. Results follow input order and preserve chunk metadata.
+            A list of `EmbeddingRequestOutput` objects containing the
+            embedding vectors in the same order as the input prompts.
 
         """
         items = self.encode(
@@ -235,14 +232,10 @@ class PoolingOfflineMixin(OfflineInferenceMixin):
             use_tqdm=use_tqdm,
             pooling_params=pooling_params,
             lora_request=lora_request,
-            pooling_task="token_embed"
-            if self.pooling_task == "token_embed"
-            else "embed",
+            pooling_task="embed",
             tokenization_kwargs=tokenization_kwargs,
         )
 
-        if self.pooling_task == "token_embed":
-            return items
         return [EmbeddingRequestOutput.from_base(item) for item in items]
 
     def classify(

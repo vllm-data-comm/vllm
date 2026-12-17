@@ -43,8 +43,9 @@ def main(args: Namespace):
         "passage: Kyoto is a city in Japan. Its historic temples attract visitors "
         "throughout the year.",
     ]
-    outputs = llm.embed(
+    outputs = llm.encode(
         documents,
+        pooling_task="token_embed",
         pooling_params=pooling_params,
     )
 
