@@ -1051,7 +1051,6 @@ fn decoded_completion_stream(
                     kv_transfer_params: None,
                     ec_transfer_params: None,
                     sampling_mask: None,
-                    timestamps: Default::default(),
                 })),
             }
         });
@@ -1064,7 +1063,6 @@ fn decoded_completion_stream(
                 kv_transfer_params: None,
                 ec_transfer_params: None,
                 sampling_mask: None,
-                timestamps: Default::default(),
             });
             events.push(DecodedTextEvent::TextDelta {
                 decoded: chunk.delta,

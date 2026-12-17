@@ -10,7 +10,6 @@
 
 use asynk_strim_attr::{TryYielder, try_stream};
 use futures::{StreamExt as _, pin_mut};
-use vllm_llm::RequestTimestamps;
 use vllm_text::DecodedLogprobs;
 
 use super::{AssistantEvent, AssistantEventStream};
@@ -150,7 +149,6 @@ impl StructuredEventState {
     fn finish(
         &mut self,
         usage: ChatTokenUsage,
-        timestamps: RequestTimestamps,
         finish_reason: FinishReason,
         kv_transfer_params: Option<Box<serde_json::Value>>,
         ec_transfer_params: Option<Box<serde_json::Value>>,
@@ -161,7 +159,6 @@ impl StructuredEventState {
         events.push(ChatEvent::Done {
             message: self.message.clone(),
             usage,
-            timestamps,
             finish_reason,
             kv_transfer_params,
             ec_transfer_params,
@@ -315,18 +312,13 @@ pub(crate) async fn structured_chat_event_stream(
             }
             AssistantEvent::Done {
                 usage,
-                timestamps,
                 finish_reason,
                 kv_transfer_params,
                 ec_transfer_params,
             } => {
-                for next in state.finish(
-                    usage,
-                    timestamps,
-                    finish_reason,
-                    kv_transfer_params,
-                    ec_transfer_params,
-                )? {
+                for next in
+                    state.finish(usage, finish_reason, kv_transfer_params, ec_transfer_params)?
+                {
                     y.yield_ok(next).await;
                 }
             }
@@ -361,7 +353,6 @@ mod tests {
                     output_token_count: 1,
                     cached_token_count: 0,
                 }),
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,
@@ -417,7 +408,6 @@ mod tests {
                     output_token_count: 1,
                     cached_token_count: 0,
                 }),
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,
@@ -471,7 +461,6 @@ mod tests {
                     output_token_count: 1,
                     cached_token_count: 0,
                 }),
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,
@@ -525,7 +514,6 @@ mod tests {
                     output_token_count: 1,
                     cached_token_count: 0,
                 }),
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,
@@ -594,7 +582,6 @@ mod tests {
                     output_token_count: 1,
                     cached_token_count: 0,
                 }),
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,
@@ -646,7 +633,6 @@ mod tests {
                     },
                     reasoning_tokens: 3,
                 },
-                timestamps: Default::default(),
                 finish_reason: FinishReason::stop_eos(),
                 kv_transfer_params: None,
                 ec_transfer_params: None,

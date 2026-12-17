@@ -352,9 +352,7 @@ async fn generate_merges_outputs_by_stream_interval() {
                     (&[6], "v7", None),
                     (&[7], "v7", Some(EngineCoreFinishReason::Length)),
                 ];
-                for (step, (token_ids, weight_version, finish_reason)) in
-                    steps.into_iter().enumerate()
-                {
+                for (token_ids, weight_version, finish_reason) in steps {
                     send_outputs(
                         push,
                         RequestBatchOutputs {
@@ -366,7 +364,6 @@ async fn generate_merges_outputs_by_stream_interval() {
                                 None,
                             )],
                             weight_version: Some(weight_version.into()),
-                            timestamp: step as f64 + 1.0,
                             ..Default::default()
                         }
                         .into(),
@@ -433,9 +430,6 @@ async fn generate_merges_outputs_by_stream_interval() {
             Some(vec![span("v7", 0, 2), span("v8", 2, 5), span("v7", 5, 7)])
         ]
     );
-    let last_token_timestamps: Vec<_> =
-        outputs.iter().map(|output| output.timestamps.last_token_ts).collect();
-    assert_eq!(last_token_timestamps, [1.0, 4.0, 6.0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -555,7 +549,6 @@ async fn collect_output_rejects_partial_sampling_mask() {
         }),
         spec_decode_metrics: None,
         weight_versions: None,
-        timestamps: Default::default(),
     };
 
     let error = futures::stream::iter([Ok(output)]).collect_output().await.unwrap_err();
