@@ -415,18 +415,19 @@ class AttentionImpl<ISA::AMX, scalar_t, head_dim, kv_cache_scalar_t> {
 
   void init_from_input(const AttentionInput* input) {
     if constexpr (fp8_kv) {
-      // Compensate for the E4M3/E5M2 decoder's 2^8/2^16 exponent lift.
-      constexpr float dequant_scale =
-          std::is_same_v<kv_cache_t, c10::Float8_e4m3fn> ? 0x1.0p-8f
-                                                         : 0x1.0p-16f;
-      k_scale = input->k_scale_fp8 * dequant_scale;
-      v_scale = input->v_scale_fp8 * dequant_scale;
+      k_scale = input->k_scale_fp8;
+      v_scale = input->v_scale_fp8;
     }
   }
 
   float get_output_v_scale() const noexcept {
     if constexpr (fp8_kv) {
-      return v_scale;
+      // AMX dequant places FP8 payload into a BF16 field (exponent bias 127).
+      // Correction = 2^(127 - FP8_bias): E4M3 bias=7 → 2^120, E5M2 bias=15 →
+      // 2^112.
+      constexpr float bias =
+          std::is_same_v<kv_cache_t, c10::Float8_e5m2> ? 0x1p112f : 0x1p120f;
+      return v_scale * bias;
     }
     return 1.0f;
   }
@@ -434,7 +435,12 @@ class AttentionImpl<ISA::AMX, scalar_t, head_dim, kv_cache_scalar_t> {
   template <template <typename tile_gemm_t> typename attention>
   FORCE_INLINE void execute_attention(DEFINE_CPU_ATTENTION_PARAMS) {
     if constexpr (fp8_kv) {
-      scale *= k_scale;
+      // Same bias correction as get_output_v_scale: AMX FP8→BF16 dequant
+      // shifts the exponent bias from FP8 to BF16 (127), so we multiply by
+      // 2^(127-FP8_bias) to recover the true value. E4M3: 2^120, E5M2: 2^112.
+      const float bias =
+          std::is_same_v<kv_cache_t, c10::Float8_e5m2> ? 0x1p112f : 0x1p120f;
+      scale *= k_scale * bias;
     }
     if (q_head_num > AMX_TILE_ROW_NUM) {
       if (q_head_num != current_q_head_num_) {

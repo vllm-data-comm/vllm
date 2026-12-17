@@ -657,9 +657,12 @@ impl EngineCoreClient {
         );
 
         let result: Result<()> = async {
-            // The engine that receives it wakes the other ranks if they are idle.
             if let Some(coordinator) = self.coordinator.as_ref() {
-                req.current_wave = coordinator.snapshot().current_wave;
+                let snapshot = coordinator.snapshot();
+                req.current_wave = snapshot.current_wave;
+                if !snapshot.engines_running {
+                    coordinator.notify_first_request(engine_id.clone())?;
+                }
             }
 
             debug!(
@@ -972,10 +975,9 @@ impl EngineCoreClient {
             .all(|fully_awake| fully_awake))
     }
 
-    /// Pause generation (e.g. for weight updates). In `abort` and `wait` mode
-    /// the engine rejects new requests with a retryable error until resume.
-    pub async fn pause_generation(&self, mode: PauseMode, clear_cache: bool) -> Result<()> {
-        self.call_utility::<(), _>("pause_generation", (mode, clear_cache)).await?;
+    /// Pause the scheduler so generation can be halted
+    pub async fn pause_scheduler(&self, mode: PauseMode, clear_cache: bool) -> Result<()> {
+        self.call_utility::<(), _>("pause_scheduler", (mode, clear_cache)).await?;
         Ok(())
     }
 

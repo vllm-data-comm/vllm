@@ -70,7 +70,7 @@ class GatedResidual(nn.Module):
     ) -> None:
         super().__init__()
         self.config = config
-        self.hc_lowrank = config.hc_lowrank
+        self.lora_rank = config.hc_lowrank
         self.hc_count = config.hc_count
         self.hidden_size = config.hidden_size
         self.use_combine = use_combine
@@ -91,11 +91,11 @@ class GatedResidual(nn.Module):
         # -- vLLM Linear weights --------------------------------------------
         # The merged skinny-GEMM shape is physically padded to 16 rows for
         # alignment and efficient backend dispatch.
-        self.pad_size = (-(self.hc_lowrank + self.hc_count)) % 16 if use_combine else 0
+        self.pad_size = (-(self.lora_rank + self.hc_count)) % 16 if use_combine else 0
         if use_combine:
             self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                 self.hyper_hidden_size,
-                [self.hc_lowrank, self.hc_count]
+                [self.lora_rank, self.hc_count]
                 + ([self.pad_size] if self.pad_size else []),
                 bias=False,
                 params_dtype=config.params_dtype,
@@ -107,7 +107,7 @@ class GatedResidual(nn.Module):
         else:
             self.input_mix_weight_down = ReplicatedLinear(
                 self.hyper_hidden_size,
-                self.hc_lowrank,
+                self.lora_rank,
                 bias=False,
                 params_dtype=config.params_dtype,
                 quant_config=None,
@@ -115,7 +115,7 @@ class GatedResidual(nn.Module):
                 return_bias=False,
             )
         self.input_mix_weight_up = ReplicatedLinear(
-            self.hc_lowrank,
+            self.lora_rank,
             self.hyper_hidden_size,
             bias=False,
             params_dtype=config.params_dtype,
@@ -136,15 +136,15 @@ class GatedResidual(nn.Module):
 
         if self.use_combine:
             # produce injection logits for combine
-            split_sizes = [self.hc_lowrank, self.hc_count, self.pad_size]
+            split_sizes = [self.lora_rank, self.hc_count, self.pad_size]
             down_and_injection = self.input_mix_weight_down_block_inject(xn)
-            lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
+            lora, injection, _ = down_and_injection.split(split_sizes, dim=-1)
         else:
-            lowrank = self.input_mix_weight_down(xn)
+            lora = self.input_mix_weight_down(xn)
             injection = None
 
-        lowrank = hc_silu(lowrank, self.hc_count)
-        gate = self.input_mix_weight_up(lowrank)  # [M, D]
+        lora = hc_silu(lora, self.hc_count)
+        gate = self.input_mix_weight_up(lora)  # [M, D]
         block_input = hc_gate_mix(xn, gate, self.hc_count)
 
         return hidden_states, block_input, injection
@@ -172,15 +172,15 @@ class GatedResidual(nn.Module):
 
         if self.use_combine:
             # produce injection logits for combine
-            split_sizes = [self.hc_lowrank, self.hc_count, self.pad_size]
+            split_sizes = [self.lora_rank, self.hc_count, self.pad_size]
             down_and_injection = self.input_mix_weight_down_block_inject(xn)
-            lowrank, injection, _ = down_and_injection.split(split_sizes, dim=-1)
+            lora, injection, _ = down_and_injection.split(split_sizes, dim=-1)
         else:
-            lowrank = self.input_mix_weight_down(xn)
+            lora = self.input_mix_weight_down(xn)
             injection = None
 
-        lowrank = hc_silu(lowrank, self.hc_count)
-        gate = self.input_mix_weight_up(lowrank)  # [M, D]
+        lora = hc_silu(lora, self.hc_count)
+        gate = self.input_mix_weight_up(lora)  # [M, D]
         block_input = hc_gate_mix(xn, gate, self.hc_count)
 
         return hidden_states, block_input, injection

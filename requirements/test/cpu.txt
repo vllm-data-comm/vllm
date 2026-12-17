@@ -102,9 +102,8 @@ cachetools==5.5.2
     #   google-auth
 cbor2==6.1.2
     # via -r requirements/test/../common.txt
-certifi==2026.10.19
+certifi==2024.8.30
     # via
-    #   -r requirements/test/../common.txt
     #   httpcore
     #   httpx
     #   requests
@@ -158,6 +157,8 @@ cryptography==50.0.1
     #   azure-storage-blob
     #   msal
     #   pyjwt
+cupy-cuda12x==13.6.0
+    # via ray
 cycler==0.12.1
     # via matplotlib
 datamodel-code-generator==0.79.0
@@ -238,6 +239,8 @@ fastavro==1.12.2
     # via cohere
 fastparquet==2024.11.0
     # via genai-perf
+fastrlock==0.8.2
+    # via cupy-cuda12x
 fastsafetensors==0.3.3
     # via -r requirements/test/cuda.in
 filelock==4.0.7
@@ -566,6 +569,7 @@ numpy==2.2.6
     #   albumentations
     #   bm25s
     #   contourpy
+    #   cupy-cuda12x
     #   datasets
     #   decord
     #   einx
@@ -664,7 +668,6 @@ optuna==3.6.1
     # via genai-perf
 orjson==3.12.0
     # via
-    #   -r requirements/test/../common.txt
     #   -r requirements/test/cuda.in
     #   genai-perf
 oss-harmony==0.0.11
@@ -1167,7 +1170,7 @@ tokenizers==0.23.2
     #   -r requirements/test/../common.txt
     #   cohere
     #   transformers
-torch==2.14.0+cpu
+torch==2.13.0+cpu
     # via
     #   -r requirements/test/cuda.in
     #   accelerate
@@ -1195,7 +1198,7 @@ torchaudio==2.11.0+cpu
     #   vocos
 torchcodec==0.14.0+cpu
     # via -r requirements/test/cuda.in
-torchvision==0.29.0+cpu
+torchvision==0.28.0+cpu
     # via
     #   -r requirements/test/cuda.in
     #   open-clip-torch
@@ -1225,7 +1228,7 @@ traitlets==5.16.1
     # via
     #   jupyter-client
     #   jupyter-core
-transformers==5.20.2
+transformers==5.19.0
     # via
     #   -r requirements/test/../common.txt
     #   -r requirements/test/cuda.in
@@ -1237,7 +1240,7 @@ transformers==5.20.2
     #   xgrammar
 transformers-stream-generator==0.0.5
     # via -r requirements/test/cuda.in
-triton==3.8.0
+triton==3.6.0
     # via xgrammar
 tritonclient==2.64.0
     # via -r requirements/test/cuda.in

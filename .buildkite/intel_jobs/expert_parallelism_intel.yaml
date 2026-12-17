@@ -1,8 +1,8 @@
-group: Expert Parallelism Intel
+group: Expert Parallelism
 depends_on:
   - image-build-xpu
 steps:
-- label: ":intel: (BMG) EPLB Algorithm"
+- label: EPLB Algorithm
   key: eplb-algorithm
   timeout_in_minutes: 45
   device: intel_gpu

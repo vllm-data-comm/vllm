@@ -849,7 +849,7 @@ def test_init_pins_memory_when_available(pin_available, expected_pinned):
         region.cleanup()
 
 
-def test_shutdown_calls_region_cleanup_and_swallows_errors(caplog_vllm, monkeypatch):
+def test_shutdown_calls_region_cleanup_and_swallows_errors(caplog_vllm):
     """``shutdown`` must always call ``region.cleanup`` — and must never
     raise."""
     worker = object.__new__(ECCPUWorker)
@@ -862,11 +862,10 @@ def test_shutdown_calls_region_cleanup_and_swallows_errors(caplog_vllm, monkeypa
     worker._inflight_loads = deque()
     worker._stream_pool = []
     worker._event_pool = []
-    shutdown_backend = MagicMock()
-    monkeypatch.setattr(worker, "_shutdown_transfer_backend", shutdown_backend)
+    worker._shutdown_transfer_backend = MagicMock()
 
     worker.shutdown()
-    shutdown_backend.assert_called_once()
+    worker._shutdown_transfer_backend.assert_called_once()
     mock_region.cleanup.assert_called_once()
 
     mock_region.cleanup.side_effect = RuntimeError("boom")

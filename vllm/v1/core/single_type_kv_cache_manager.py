@@ -16,7 +16,6 @@ from vllm.v1.core.kv_cache_utils import (
     BlockHashWithGroupId,
     KVCacheBlock,
     resolve_block_hashes,
-    trim_null_head,
 )
 from vllm.v1.hisparse.block_pool import SharedEventQueueBlockPool
 from vllm.v1.kv_cache_interface import (
@@ -514,13 +513,6 @@ class SingleTypeKVCacheManager(ABC):
         reachable_boundaries = [*replay_boundaries]
         if request.shared_prefix_boundary:
             reachable_boundaries.append(request.shared_prefix_boundary)
-            if self.use_eagle:
-                # A sibling that diverges right after the junction cannot use
-                # the block past it as the EAGLE peek, so its hit lands one
-                # block lower.
-                reachable_boundaries.append(
-                    request.shared_prefix_boundary - self.block_size
-                )
 
         block_mask = self.reachable_block_mask(
             start_block=num_cached_blocks,
@@ -581,8 +573,7 @@ class SingleTypeKVCacheManager(ABC):
             request_id: The request ID.
 
         Returns:
-            The request's blocks in allocation order, without the leading
-            null blocks (e.g. a sliding-window table's skipped prefix).
+            The request's blocks in allocation order.
 
         """
         # Default to [] in case a request is freed (aborted) before alloc.
@@ -590,7 +581,7 @@ class SingleTypeKVCacheManager(ABC):
         self.num_cached_block.pop(request_id, None)
         self._partial_hit_reqs.pop(request_id, None)
         self._partial_boundary_watermark.pop(request_id, None)
-        return trim_null_head(req_blocks)
+        return req_blocks
 
     def free(self, request_id: str) -> None:
         """Free the blocks for the request.
@@ -1524,9 +1515,6 @@ class MambaManager(SingleTypeKVCacheManager):
     ) -> None:
         super().__init__(kv_cache_spec, block_pool, **kwargs)
         self.mamba_cache_mode = kv_cache_spec.mamba_cache_mode
-        assert self.mamba_cache_mode == "align" or not self.enable_caching, (
-            "Mamba prefix caching requires mamba_cache_mode='align'"
-        )
         self.num_speculative_blocks: int = kv_cache_spec.num_speculative_blocks
         self.has_prefill_checkpoint_blocks = (
             self.mamba_cache_mode == "align"
@@ -2636,7 +2624,7 @@ class HiSparseResidentManager(_HiSparseAuxiliaryManager):
         blocks = self.get_residency_row(request_id)
         self.residency_changes.pop(request_id, None)
         super().pop_blocks_for_free(request_id)
-        return trim_null_head(blocks)
+        return blocks
 
     def adopt_resident_page(
         self, request_id: str, block_idx: int, block: KVCacheBlock

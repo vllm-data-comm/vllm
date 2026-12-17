@@ -220,7 +220,7 @@ def video_to_pixel_values_internvl(
     return pixel_values
 
 
-class InternVLChatImageProcessor(ImageProcessingMixin):
+class InternVLImageProcessor(ImageProcessingMixin):
     def __init__(
         self,
         image_size: int,
@@ -317,7 +317,7 @@ class InternVLChatImageProcessor(ImageProcessingMixin):
         return BatchFeature(image_inputs, tensor_type=return_tensors)
 
 
-class InternVLChatVideoProcessor(BaseVideoProcessor):
+class InternVLVideoProcessor(BaseVideoProcessor):
     def __init__(
         self,
         image_size: int,
@@ -357,7 +357,7 @@ class InternVLChatVideoProcessor(BaseVideoProcessor):
         return BatchFeature(image_inputs, tensor_type=return_tensors)
 
 
-class InternVLChatProcessor(ProcessorMixin):
+class InternVLProcessor(ProcessorMixin):
     """This model doesn't define its own HF processor,
     so we implement our own one here.
 
@@ -372,9 +372,9 @@ class InternVLChatProcessor(ProcessorMixin):
 
     def __init__(
         self,
-        image_processor: InternVLChatImageProcessor,
+        image_processor: InternVLImageProcessor,
         tokenizer: HfTokenizer,
-        video_processor: InternVLChatVideoProcessor | None = None,
+        video_processor: InternVLVideoProcessor | None = None,
         *,
         image_seq_length: int,
         start_image_token: str = "<img>",

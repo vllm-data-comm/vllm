@@ -61,13 +61,6 @@ def to_keys(int_ids: Iterable[int]) -> list[OffloadKey]:
     return [make_offload_key(str(i).encode(), 0) for i in int_ids]
 
 
-def _ema_detector(tier: SecondaryTierManager) -> EMABackpressureDetector:
-    """Return the tier's detector, which TestBackpressure sets to an EMA one."""
-    bp = tier.bp_detector
-    assert isinstance(bp, EMABackpressureDetector)
-    return bp
-
-
 class DelayedSecondaryTierManager(SecondaryTierManager):
     """Secondary tier that holds completed store jobs until released.
 
@@ -271,45 +264,8 @@ class TestBackpressure:
             if not tj.is_promotion and tj.submit_time > 0:
                 tj.submit_time = now - age_s
 
-    def test_throttled_stores_update_metrics_and_release_pins(self, setup):
-        """Eight stores at a 75% drop rate yield two submissions and six drops."""
-        bp = self.tier.bp_detector
-        assert isinstance(bp, EMABackpressureDetector)
-        bp._decay_half_life_s = 0.0
-        bp._cooldown_s = 0.0
-        bp._under_pressure = True
-        bp.store_latency_ema = _BP_HIGH_WATER_S * 2.5
-
-        all_keys = []
-        next_id = 0
-        for num_keys in [1, 2, 3, 1, 2, 3, 1, 2]:
-            keys = to_keys(range(next_id, next_id + num_keys))
-            next_id += num_keys
-            all_keys.extend(keys)
-            self._store_blocks(keys)
-
-        assert len(self.tier._held_jobs) == 2
-        assert all(
-            self.primary._policy.get(key).ref_cnt == int(key in self.tier.blocks)  # type: ignore[union-attr]
-            for key in all_keys
-        )
-
-        stats = self.manager.get_stats()
-        assert stats is not None
-        reduced = stats.reduce()
-        stores_key = TieringOffloadingMetrics.BACKPRESSURE_STORES_DROPPED
-        blocks_key = TieringOffloadingMetrics.BACKPRESSURE_BLOCKS_DROPPED
-        assert reduced["{}:('1:delayed',)".format(stores_key)] == 6
-        assert reduced["{}:('1:delayed',)".format(blocks_key)] == 12
-
-        self._backdate_held_jobs(0.001)
-        self.tier.release_jobs()
-        self._simulate_on_schedule_end()
-        assert not self.manager._jobs
-        assert all(self.primary._policy.get(key).ref_cnt == 0 for key in all_keys)  # type: ignore[union-attr]
-
     def test_ema_updates_on_store_completion(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         fast_latency = 0.01
         # EMA is in s/MiB; with 16-byte blocks, scale = MiB / block_bytes.
         scale = EMABackpressureDetector._MIB / self.tier.block_size_bytes
@@ -344,7 +300,7 @@ class TestBackpressure:
         assert bp.store_latency_ema == pytest.approx(expected, rel=0.1)
 
     def test_pressure_activates_above_high_water(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
 
         # Warm up the detector with fast completions first.
         for i in range(_BP_WARMUP):
@@ -367,7 +323,7 @@ class TestBackpressure:
         assert bp.is_under_pressure() is True
 
     def test_pressure_clears_below_low_water(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp.store_latency_ema = _BP_HIGH_WATER_S * 2
         bp._under_pressure = True
         bp._completions = _BP_WARMUP
@@ -393,7 +349,7 @@ class TestBackpressure:
         assert bp.is_under_pressure() is False
 
     def test_hysteresis_prevents_oscillation(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._completions = _BP_WARMUP
         block_bytes = self.tier.block_size_bytes
 
@@ -431,7 +387,7 @@ class TestBackpressure:
         assert bp.is_under_pressure() is True
 
     def test_stores_skipped_under_pressure(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._under_pressure = True
         bp.store_latency_ema = _BP_HIGH_WATER_S * 4
         initial_blocks = self.tier.get_num_blocks()
@@ -445,7 +401,7 @@ class TestBackpressure:
         assert self.tier.get_num_blocks() == initial_blocks
 
     def test_stores_resume_after_pressure_clears(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
 
         # Start under pressure — stores skipped.
         bp._under_pressure = True
@@ -461,12 +417,10 @@ class TestBackpressure:
         assert all(k in self.tier.blocks for k in keys2)
 
     def test_dropped_store_count_tracked(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._under_pressure = True
         bp.store_latency_ema = _BP_HIGH_WATER_S * 4
         policy = bp.policy
-        # the detector's default ThrottledDropPolicy keeps the drop counters
-        assert isinstance(policy, DropAccountingPolicy)
         assert policy.pop_stores_dropped() == (0, 0)
 
         self._store_blocks(to_keys([80]))
@@ -478,11 +432,10 @@ class TestBackpressure:
         assert policy._blocks_dropped == 3
 
     def test_metrics_reported_via_get_stats(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._under_pressure = True
         bp.store_latency_ema = 2.5
         policy = bp.policy
-        assert isinstance(policy, DropAccountingPolicy)
         policy._stores_dropped = 5
         policy._blocks_dropped = 12
 
@@ -502,7 +455,7 @@ class TestBackpressure:
         assert policy._blocks_dropped == 0
 
     def test_reset_cache_clears_backpressure(self, setup):
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp.store_latency_ema = 5.0
         bp._under_pressure = True
 
@@ -526,7 +479,7 @@ class TestBackpressure:
         self.manager.on_new_request(ctx)
 
         # Activate pressure.
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._under_pressure = True
         bp.store_latency_ema = _BP_HIGH_WATER_S * 4
         initial_blocks = self.tier.get_num_blocks()
@@ -547,7 +500,7 @@ class TestBackpressure:
         for b in blocks:
             self.tier.blocks[b] = True
 
-        bp = _ema_detector(self.tier)
+        bp = self.tier.bp_detector
         bp._under_pressure = True
         bp.store_latency_ema = _BP_HIGH_WATER_S * 4
 
@@ -561,22 +514,13 @@ class TestThrottledDropPolicy:
     """Tests for proportional throttling under pressure."""
 
     def _make_detector(self, **kwargs):
-        """Build a detector with cooldown and idle decay disabled."""
         defaults = dict(
             high_water_s=_BP_HIGH_WATER_S,
             low_water_s=_BP_LOW_WATER_S,
             cooldown_s=0.0,
-            decay_half_life_s=0.0,
         )
         defaults.update(kwargs)
         return EMABackpressureDetector(**defaults)
-
-    def _make_detector_at_rate(self, drop_rate: float):
-        """Build a pressured detector with the given drop rate."""
-        bp = self._make_detector()
-        bp._under_pressure = True
-        bp.store_latency_ema = _BP_HIGH_WATER_S * (1.0 + 2.0 * drop_rate)
-        return bp
 
     def test_no_drop_when_not_under_pressure(self):
         bp = self._make_detector()
@@ -630,55 +574,6 @@ class TestThrottledDropPolicy:
         for _ in range(20):
             assert bp.should_store(1) is False
 
-    @pytest.mark.parametrize("drop_rate", [0.0, 0.4, 0.75, 1.0])
-    def test_drop_count_tracks_rate(self, drop_rate):
-        """After each decision, the drop count is within one store of the target."""
-        bp = self._make_detector_at_rate(drop_rate)
-        drops = 0
-        for num_stores in range(1, 21):
-            if not bp.should_store(1):
-                drops += 1
-            expected_drops = num_stores * drop_rate
-            assert abs(drops - expected_drops) <= 1.0 + 1e-8
-
-    def test_drop_count_tracks_changing_rates(self):
-        """Dropped stores track the cumulative expected count as rates change."""
-        bp = self._make_detector()
-        rates = [0.25] * 7 + [0.75] * 13 + [0.1] * 11
-        drops = 0
-        expected_drops = 0.0
-        bp._under_pressure = True
-        for rate in rates:
-            bp.store_latency_ema = _BP_HIGH_WATER_S * (1.0 + 2.0 * rate)
-            drops += not bp.should_store(1)
-            expected_drops += rate
-            assert abs(drops - expected_drops) <= 1.0 + 1e-8
-
-    def test_fractional_state_survives_healthy_endpoints_and_metrics(self):
-        """Preserve the accumulated fraction until it contributes to a later drop."""
-        bp = self._make_detector_at_rate(0.75)
-        assert bp.should_store(1) is True
-        bp.policy.pop_stores_dropped()
-
-        bp._under_pressure = False
-        bp._healthy_streak = EMABackpressureDetector._HEALTHY_THRESHOLD
-        assert bp.is_healthy()
-        assert bp.should_store(1) is True
-
-        bp._healthy_streak = 0
-        assert not bp.is_healthy()
-        assert bp.should_store(1) is True
-
-        bp._under_pressure = True
-        bp.store_latency_ema = _BP_HIGH_WATER_S * 3.0
-        assert bp.should_store(1) is False
-
-        bp.store_latency_ema = _BP_HIGH_WATER_S
-        assert bp.should_store(1) is True
-
-        bp.store_latency_ema = _BP_HIGH_WATER_S * 2.5
-        assert bp.should_store(1) is False
-
 
 class TestSharedDropAccounting:
     """Both policies share drop accounting via DropAccountingPolicy."""
@@ -702,19 +597,11 @@ class TestSharedDropAccounting:
         policy.reset()
         assert policy.pop_stores_dropped() == (0, 0)
 
-    def test_throttled_reset_restarts_decisions(self):
-        """Reset restarts the same deterministic sequence under steady pressure."""
-        bp = EMABackpressureDetector(
-            high_water_s=_BP_HIGH_WATER_S,
-            low_water_s=_BP_LOW_WATER_S,
-            cooldown_s=0.0,
-            decay_half_life_s=0.0,
-        )
-        bp._under_pressure = True
-        bp.store_latency_ema = _BP_HIGH_WATER_S * 2.5
-        first = [bp.should_store(1) for _ in range(7)]
-        bp.policy.reset()
-        assert [bp.should_store(1) for _ in range(7)] == first
+    def test_throttled_reset_also_clears_call_count(self):
+        policy = ThrottledDropPolicy()
+        policy._call_count = 7
+        policy.reset()
+        assert policy._call_count == 0
 
 
 class TestHealthyBypass:

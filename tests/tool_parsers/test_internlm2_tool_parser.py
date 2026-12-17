@@ -17,11 +17,10 @@ from vllm.tool_parsers.internlm2_tool_parser import Internlm2ToolParser
 
 class TestInternLM2ToolParser(ToolParserTests):
     @pytest.fixture
-    def tokenizer(
-        self, default_tokenizer: TokenizerLike, monkeypatch: pytest.MonkeyPatch
-    ) -> TokenizerLike:
+    def tokenizer(self, default_tokenizer: TokenizerLike) -> TokenizerLike:
         """Add some internlm2 specific tokens to the default vocab."""
         tokenizer_vocab = default_tokenizer.get_vocab()
+        default_tokenizer.get_vocab = MagicMock()
         tokenizer_vocab.update(
             {
                 "<|action_start|>": 92540,
@@ -29,9 +28,7 @@ class TestInternLM2ToolParser(ToolParserTests):
                 "<|action_end|>": 92542,
             }
         )
-        monkeypatch.setattr(
-            default_tokenizer, "get_vocab", MagicMock(return_value=tokenizer_vocab)
-        )
+        default_tokenizer.get_vocab.return_value = tokenizer_vocab
         return default_tokenizer
 
     @pytest.fixture
@@ -127,11 +124,10 @@ class TestInternLM2ToolParser(ToolParserTests):
         )
 
 
-def test_streaming_arguments_in_single_delta(
-    default_tokenizer: TokenizerLike, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_streaming_arguments_in_single_delta(default_tokenizer: TokenizerLike) -> None:
     """Arguments arriving whole in one delta must not be dropped."""
     tokenizer_vocab = default_tokenizer.get_vocab()
+    default_tokenizer.get_vocab = MagicMock()
     tokenizer_vocab.update(
         {
             "<|action_start|>": 92540,
@@ -139,9 +135,7 @@ def test_streaming_arguments_in_single_delta(
             "<|action_end|>": 92542,
         }
     )
-    monkeypatch.setattr(
-        default_tokenizer, "get_vocab", MagicMock(return_value=tokenizer_vocab)
-    )
+    default_tokenizer.get_vocab.return_value = tokenizer_vocab
     parser = Internlm2ToolParser(default_tokenizer)
 
     deltas = [
@@ -164,7 +158,6 @@ def test_streaming_arguments_in_single_delta(
             request=None,
         )
         if delta_message and delta_message.tool_calls:
-            assert delta_message.tool_calls[0].function is not None
             arguments = delta_message.tool_calls[0].function.arguments
             if arguments:
                 streamed += arguments

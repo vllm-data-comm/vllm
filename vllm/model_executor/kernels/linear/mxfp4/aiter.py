@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 import torch
+from torch.nn.parameter import Parameter
 
 import vllm.envs as envs
 from vllm._aiter_ops import is_aiter_found_and_supported, rocm_aiter_ops
@@ -9,7 +10,6 @@ from vllm.logger import init_logger
 from vllm.model_executor.layers.quantization.utils.quant_utils import (
     kMxfp4Dynamic,
 )
-from vllm.model_executor.utils import replace_parameter
 from vllm.platforms import current_platform
 
 from .base import MxFp4LinearKernel, MxFp4LinearLayerConfig
@@ -159,8 +159,7 @@ class AiterMxfp4LinearKernel(MxFp4LinearKernel):
 
     def __init__(self, config: MxFp4LinearLayerConfig) -> None:
         super().__init__(config)
-        self.asm_gemm_supported = rocm_aiter_ops.is_asm_fp4_gemm_supported()
-        self.use_asm_gemm = False
+        self.use_asm_gemm = rocm_aiter_ops.is_asm_fp4_gemm_dynamic_quant_enabled()
         self.out_dtype = torch.get_default_dtype()
 
     @classmethod
@@ -200,13 +199,6 @@ class AiterMxfp4LinearKernel(MxFp4LinearKernel):
         return True, None
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
-        # Use preshuffled ASM (P) and Triton (D) GEMM when tuned in aiter
-        if self.asm_gemm_supported:
-            n, k_bytes = layer.weight.shape
-            self.use_asm_gemm = rocm_aiter_ops.is_asm_fp4_gemm_tuned(
-                n, k_bytes
-            ) and rocm_aiter_ops.is_triton_gemm_afp4wfp4_presh_ws_tuned(n, k_bytes)
-
         if self.use_asm_gemm and not _asm_fp4_scale_swizzle_supported(
             layer.weight_scale.data
         ):
@@ -228,14 +220,15 @@ class AiterMxfp4LinearKernel(MxFp4LinearKernel):
             weight_scale = weight_scale.view(sm // 32, 2, 16, sn // 8, 2, 4, 1)
             weight_scale = weight_scale.permute(0, 3, 5, 2, 4, 1, 6).contiguous()
             weight_scale = weight_scale.view(sm, sn)
-            replace_parameter(layer, "weight_scale", weight_scale)
+            layer.weight_scale = Parameter(weight_scale, requires_grad=False)
 
-            replace_parameter(
-                layer, "weight", shuffle_weight(layer.weight.data, layout=(16, 16))
+            layer.weight = Parameter(
+                shuffle_weight(layer.weight.data, layout=(16, 16)),
+                requires_grad=False,
             )
         else:
-            replace_parameter(
-                layer, "weight_scale", layer.weight_scale.data.T.contiguous()
+            layer.weight_scale = Parameter(
+                layer.weight_scale.data.T.contiguous(), requires_grad=False
             )
 
     def apply_weights(

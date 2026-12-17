@@ -44,7 +44,7 @@ BASE_ARGS = [
     "--language-model-only",
     "--load-format",
     "dummy",
-    "--disable-flashinfer-autotune",
+    "--no-enable-flashinfer-autotune",
     "--enable-prompt-tokens-details",
     # Default max_num_seqs OOMs one GPU during warmup.
     "--max-num-seqs",

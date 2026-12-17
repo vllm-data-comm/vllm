@@ -142,8 +142,6 @@ class TestToolChoice_Plus_ResponseFormat:
         )
         parser = self._setup_qwen_parser(tools)
         out = parser.adjust_request(request)
-        # adjust_request hands back the request type it was given.
-        assert isinstance(out, ChatCompletionRequest)
 
         # Now check that request does not have response_format anymore
         # but instead has structured_outputs set as structural tag
@@ -182,7 +180,6 @@ class TestToolChoice_Plus_ResponseFormat:
         with patch("vllm.parser.abstract_parser.logger.warning_once") as mock_warn:
             out = parser.adjust_request(request)
 
-        assert isinstance(out, ChatCompletionRequest)
         assert out.response_format is not None
         assert out.structured_outputs is None
         mock_warn.assert_called_once()
@@ -204,7 +201,6 @@ class TestToolChoice_Plus_ResponseFormat:
         with patch("vllm.parser.abstract_parser.logger.warning_once") as mock_warn:
             out = parser.adjust_request(request)
 
-        assert isinstance(out, ChatCompletionRequest)
         assert out.response_format is not None
         assert out.structured_outputs is None
         mock_warn.assert_called_once()
@@ -230,7 +226,6 @@ class TestToolChoice_Plus_ResponseFormat:
         with patch("vllm.parser.abstract_parser.logger.warning_once") as mock_warn:
             out = parser.adjust_request(request)
 
-        assert isinstance(out, ChatCompletionRequest)
         assert out.response_format is not None
         assert out.structured_outputs is None
         mock_warn.assert_called_once()
@@ -260,7 +255,6 @@ class TestToolChoice_Plus_ResponseFormat:
         with patch("vllm.parser.abstract_parser.logger.warning_once") as mock_warn:
             out = parser.adjust_request(request)
 
-        assert isinstance(out, ChatCompletionRequest)
         assert out.response_format is not None
         assert out.structured_outputs is None
         mock_warn.assert_called_once()
@@ -304,7 +298,6 @@ class TestToolChoice_Plus_ResponseFormat:
         with patch("vllm.parser.abstract_parser.logger.warning_once") as mock_warn:
             out = parser.adjust_request(request)
 
-        assert isinstance(out, ChatCompletionRequest)
         assert out.response_format is None
         assert out.structured_outputs is not None
         grammar = Grammar.from_structural_tag(out.structured_outputs.structural_tag)

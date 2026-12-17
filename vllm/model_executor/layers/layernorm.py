@@ -12,8 +12,6 @@ from vllm import envs, ir
 from vllm.logger import init_logger
 from vllm.model_executor.custom_op import CustomOp
 from vllm.model_executor.determinism.batch_invariant import rms_norm_batch_invariant
-from vllm.model_executor.utils import set_weight_attrs
-from vllm.utils.torch_utils import direct_register_custom_op
 
 logger = init_logger(__name__)
 
@@ -65,9 +63,6 @@ class RMSNorm(CustomOp):
         self.weight = torch.ones(hidden_size, dtype=weight_dtype)
         if self.has_weight:
             self.weight = nn.Parameter(self.weight)
-            # Dummy weights keep norms neutral: random ones would shrink every
-            # activation and skew data-dependent kernels (e.g. sparse top-k).
-            set_weight_attrs(self.weight, {"dummy_weight_value": 1.0})
 
         # When has_weight=False, pass weight=None so implementations that
         # support a weightless path can skip the per-channel multiply.
@@ -159,7 +154,6 @@ class GemmaRMSNorm(CustomOp):
     ) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(hidden_size))
-        set_weight_attrs(self.weight, {"dummy_weight_value": 0.0})
         self.variance_epsilon = eps
 
     def forward_native(
@@ -245,10 +239,8 @@ class LayerNorm(CustomOp):
         self.bias: nn.Parameter | None = None
         if elementwise_affine:
             self.weight = nn.Parameter(torch.ones(hidden_size, dtype=weight_dtype))
-            set_weight_attrs(self.weight, {"dummy_weight_value": 1.0})
             if bias:
                 self.bias = nn.Parameter(torch.zeros(hidden_size, dtype=weight_dtype))
-                set_weight_attrs(self.bias, {"dummy_weight_value": 0.0})
 
     def _compute_dtype(self, x: torch.Tensor) -> torch.dtype:
         if self.weight is None:
@@ -336,7 +328,6 @@ class RMSNormGated(CustomOp):
         self.eps = eps
         self.activation = activation
         self.weight = nn.Parameter(torch.empty(hidden_size, **factory_kwargs))
-        set_weight_attrs(self.weight, {"dummy_weight_value": 1.0})
         self.register_parameter("bias", None)
         self.group_size = group_size
         self.norm_before_gate = norm_before_gate
@@ -413,61 +404,22 @@ class RMSNormGated(CustomOp):
     def forward_cuda(
         self, x: torch.Tensor, z: torch.Tensor | None = None
     ) -> torch.Tensor:
-        return torch.ops.vllm.fla_rms_norm_gated(
+        from vllm.third_party.flash_linear_attention.ops.layernorm_guard import (
+            rmsnorm_fn,
+        )
+
+        return rmsnorm_fn(
             x,
-            z,
             self.weight,
-            self.eps,
-            self.group_size,
-            self.norm_before_gate,
-            self.activation,
+            self.bias,
+            z=z,
+            eps=self.eps,
+            group_size=self.group_size,
+            norm_before_gate=self.norm_before_gate,
+            activation=self.activation,
         )
 
     def forward_xpu(
         self, x: torch.Tensor, z: torch.Tensor | None = None
     ) -> torch.Tensor:
         return self.forward_cuda(x, z)
-
-
-def _fla_rms_norm_gated(
-    x: torch.Tensor,
-    z: torch.Tensor | None,
-    weight: torch.Tensor,
-    eps: float,
-    group_size: int | None,
-    norm_before_gate: bool,
-    activation: str,
-) -> torch.Tensor:
-    from vllm.third_party.flash_linear_attention.ops.layernorm_guard import (
-        rmsnorm_fn,
-    )
-
-    return rmsnorm_fn(
-        x,
-        weight,
-        None,
-        z=z,
-        eps=eps,
-        group_size=group_size,
-        norm_before_gate=norm_before_gate,
-        activation=activation,
-    )
-
-
-def _fla_rms_norm_gated_fake(
-    x: torch.Tensor,
-    z: torch.Tensor | None,
-    weight: torch.Tensor,
-    eps: float,
-    group_size: int | None,
-    norm_before_gate: bool,
-    activation: str,
-) -> torch.Tensor:
-    return x.new_empty(x.shape)
-
-
-direct_register_custom_op(
-    op_name="fla_rms_norm_gated",
-    op_func=_fla_rms_norm_gated,
-    fake_impl=_fla_rms_norm_gated_fake,
-)

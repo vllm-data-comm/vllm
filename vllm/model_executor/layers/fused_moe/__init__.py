@@ -106,11 +106,7 @@ if HAS_TRITON:
         BatchedTritonExperts,
     )
     from vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe import (
-        AiterFp8BlockExperts,
-        AiterFp8ChannelExperts,
-        AiterFp8TensorExperts,
-        AiterMxfp4Experts,
-        AiterUnquantizedExperts,
+        AiterExperts,
     )
     from vllm.model_executor.layers.fused_moe.experts.triton_deep_gemm_moe import (
         TritonOrDeepGemmExperts,
@@ -136,11 +132,7 @@ if HAS_TRITON:
     )
 
     __all__ += [
-        "AiterUnquantizedExperts",
-        "AiterFp8BlockExperts",
-        "AiterFp8TensorExperts",
-        "AiterFp8ChannelExperts",
-        "AiterMxfp4Experts",
+        "AiterExperts",
         "fused_topk",
         "fused_experts",
         "get_config_file_name",

@@ -6,7 +6,6 @@ import pytest
 from vllm.assets.video import VideoAsset
 from vllm.config import ModelConfig, VllmConfig
 from vllm.multimodal.utils import encode_video_url
-from vllm.renderers.chat_utils import ChatCompletionMessageParam
 from vllm.renderers.hf import HfRenderer
 from vllm.renderers.params import ChatParams
 from vllm.tokenizers.registry import cached_tokenizer_from_config
@@ -34,7 +33,7 @@ def _build_video_renderer() -> HfRenderer:
 
 def _get_message_hash(
     renderer: HfRenderer,
-    messages: list[ChatCompletionMessageParam],
+    messages: list[dict],
     media_io_kwargs: dict | None = None,
     mm_processor_kwargs: dict | None = None,
 ) -> str:
@@ -52,7 +51,7 @@ def _get_message_hash(
     return inputs[0]["mm_hashes"]["video"][0]
 
 
-def _video_chat_messages(client_uuid: str) -> list[ChatCompletionMessageParam]:
+def _video_chat_messages(client_uuid: str):
     return [
         {
             "role": "user",

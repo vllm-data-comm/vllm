@@ -14,8 +14,8 @@ from PIL import Image
 from vllm.tokenizers.hf import HfTokenizer
 
 from .internvl import (
-    InternVLChatImageProcessor,
-    InternVLChatProcessor,
+    InternVLImageProcessor,
+    InternVLProcessor,
     build_transform,
     find_closest_aspect_ratio,
     get_internvl_target_ratios,
@@ -213,7 +213,7 @@ def image_to_pixel_values_h2ovl(
     return pixel_values
 
 
-class H2OVLImageProcessor(InternVLChatImageProcessor):
+class H2OVLImageProcessor(InternVLImageProcessor):
     def __init__(
         self,
         image_size: int,
@@ -286,7 +286,7 @@ class H2OVLImageProcessor(InternVLChatImageProcessor):
         ]
 
 
-class H2OVLProcessor(InternVLChatProcessor):
+class H2OVLProcessor(InternVLProcessor):
     def __init__(
         self,
         image_processor: H2OVLImageProcessor,

@@ -35,9 +35,7 @@ class DummyConfig:
 
 
 def make_model(config: DummyConfig) -> KeyeVL1_5ForConditionalGeneration:
-    model = object.__new__(
-        KeyeVL1_5ForConditionalGeneration  # type: ignore[type-abstract]  # protocol attrs unset
-    )
+    model = object.__new__(KeyeVL1_5ForConditionalGeneration)
     model.config = config
     return model
 

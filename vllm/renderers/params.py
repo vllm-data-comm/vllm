@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EmbedsPrompt, TextPrompt, TokensPrompt
@@ -152,11 +152,8 @@ class TokenizeParams:
     Usually, this refers to the model's context length.
     """
 
-    max_output_tokens: int | None = 0
-    """Maximum requested output tokens; ``None`` means no explicit limit.
-
-    Zero indicates a request that does not need generated tokens, such as pooling.
-    """
+    max_output_tokens: int = 0
+    """Maximum requested number of output tokens."""
 
     pad_prompt_tokens: int | None = None
     """
@@ -554,20 +551,6 @@ class TokenizeParams:
 
         return tokens
 
-    @overload
-    def apply_post_tokenization(
-        self,
-        tokenizer: TokenizerLike | None,
-        prompt: TokensPrompt,
-    ) -> TokensPrompt: ...
-
-    @overload
-    def apply_post_tokenization(
-        self,
-        tokenizer: TokenizerLike | None,
-        prompt: EmbedsPrompt,
-    ) -> EmbedsPrompt: ...
-
     def apply_post_tokenization(
         self,
         tokenizer: TokenizerLike | None,
@@ -579,9 +562,9 @@ class TokenizeParams:
         This method is run after tokenization occurs.
         """
         if "prompt_token_ids" in prompt:
-            prompt["prompt_token_ids"] = self._validate_tokens(
+            prompt["prompt_token_ids"] = self._validate_tokens(  # type: ignore[typeddict-unknown-key]
                 tokenizer,
-                prompt["prompt_token_ids"],
+                prompt["prompt_token_ids"],  # type: ignore[typeddict-item]
             )
         if "prompt_embeds" in prompt:
             prompt["prompt_embeds"] = self._validate_tokens(  # type: ignore[typeddict-unknown-key]

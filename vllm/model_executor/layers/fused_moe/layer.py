@@ -23,10 +23,6 @@ from vllm.model_executor.layers.fused_moe.config import (
 from vllm.model_executor.layers.fused_moe.expert_map_manager import (
     ExpertMapManager,
 )
-from vllm.model_executor.layers.fused_moe.expert_substitution import (
-    SubstitutedRoutedExperts,
-    make_expert_substitution,
-)
 from vllm.model_executor.layers.fused_moe.routed_experts import RoutedExperts
 from vllm.model_executor.layers.fused_moe.router.fused_moe_router import (
     FusedMoERouter,
@@ -141,7 +137,6 @@ def FusedMoEFactory(
     runner_cls: type[MoERunner] | None = None,
     runner_args: dict[str, Any] | None = None,
     routed_experts_cls: type[RoutedExperts] | None = None,
-    moe_config_cls: type[FusedMoEConfig] | None = None,
     routed_experts_args: dict[str, Any] | None = None,
     skip_padding: bool = False,
 ) -> MoERunner:
@@ -220,7 +215,6 @@ def FusedMoEFactory(
         runner_cls: Custom MoERunner class (None = use default MoERunner)
         runner_args: Additional arguments for runner constructor
         routed_experts_cls: Custom RoutedExperts class (None = use default)
-        moe_config_cls: Custom FusedMoEConfig class (None = use default)
         routed_experts_args: Additional arguments for routed_experts constructor
         skip_padding: Whether grouped routing should invalidate padding rows.
 
@@ -259,12 +253,6 @@ def FusedMoEFactory(
             fuse_shared_experts,
         )
     )
-    expert_substitution = make_expert_substitution(
-        vllm_config.model_config, layer_name, num_experts, hidden_size, params_dtype
-    )
-    if expert_substitution is not None:
-        # Route over all logical experts but allocate only the retained ones.
-        global_num_experts -= len(expert_substitution.substituted_expert_ids)
 
     # Initialize EPLB manager (or None?)
     eplb_state: EplbLayerState | None = None
@@ -358,7 +346,7 @@ def FusedMoEFactory(
         # since model_config is not set in the pytest test.
         moe_in_dtype = params_dtype
 
-    moe_config = (moe_config_cls or FusedMoEConfig)(
+    moe_config = FusedMoEConfig(
         num_experts=global_num_experts,
         experts_per_token=top_k,
         hidden_dim=hidden_size,
@@ -377,11 +365,8 @@ def FusedMoEFactory(
         shared_expert_prefix=shared_expert_prefix,
         activation=moe_activation,
         device=vllm_config.device_config.device,
-        routing_method=router.kernel_routing_method_type,
+        routing_method=router.routing_method_type,  # Not ideal
         has_hash_routing=hash_indices_table is not None,
-        require_decomposed_backend=(
-            expert_substitution is not None or not router.supports_monolithic_kernels
-        ),
         swiglu_limit=swiglu_limit,
         swiglu_alpha=swiglu_alpha,
         swiglu_beta=swiglu_beta,
@@ -395,20 +380,7 @@ def FusedMoEFactory(
 
     # Create RoutedExperts instance BEFORE create_weights()
     # This will hold all expert weight parameters
-    if expert_substitution is not None:
-        if routed_experts_cls not in (None, RoutedExperts) or (
-            routed_input_transform is not None or routed_output_transform is not None
-        ):
-            raise NotImplementedError(
-                "expert substitution requires the default RoutedExperts and no "
-                "routed input or output transforms"
-            )
-        routed_experts_cls = SubstitutedRoutedExperts
-        routed_experts_args = {
-            **(routed_experts_args or {}),
-            "expert_substitution": expert_substitution,
-        }
-    elif routed_experts_cls is None:
+    if routed_experts_cls is None:
         routed_experts_cls = RoutedExperts
 
     assert params_dtype is not None
@@ -437,10 +409,9 @@ def FusedMoEFactory(
         swiglu_limit=swiglu_limit,
         swiglu_alpha=swiglu_alpha,
         swiglu_beta=swiglu_beta,
-        # TODO needs to be truncated?
-        e_score_correction_bias=router.prepare_monolithic_bias(e_score_correction_bias),
+        # TODO get from router? needs to be truncated?
+        e_score_correction_bias=e_score_correction_bias,
         apply_router_weight_on_input=apply_router_weight_on_input,
-        hash_indices_table=hash_indices_table,
         **routed_experts_args if routed_experts_args is not None else {},
     )
 
