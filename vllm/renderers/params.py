@@ -152,11 +152,8 @@ class TokenizeParams:
     Usually, this refers to the model's context length.
     """
 
-    max_output_tokens: int | None = 0
-    """Maximum requested output tokens; ``None`` means no explicit limit.
-
-    Zero indicates a request that does not need generated tokens, such as pooling.
-    """
+    max_output_tokens: int = 0
+    """Maximum requested number of output tokens."""
 
     pad_prompt_tokens: int | None = None
     """
