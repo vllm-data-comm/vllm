@@ -62,8 +62,6 @@ async fn main() -> Result<()> {
         coordinator_mode: CoordinatorMode::MaybeInProc,
         model: args.model,
         revision: None,
-        tokenizer: None,
-        hf_config: None,
         hf_overrides: Default::default(),
         generation_config: Default::default(),
         served_model_name: vec![],
