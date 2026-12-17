@@ -1088,9 +1088,8 @@ class GPUModelRunner(
 
         for i in range(num_reqs):
             seq_len_i = seq_lens_cpu[i]
-            start, end = token_type_id_requests.get(i, (seq_len_i, seq_len_i))
-            positions = torch.arange(seq_len_i)
-            ids = ((positions >= start) & (positions < end)).int()
+            pos = token_type_id_requests.get(i, seq_len_i)
+            ids = (torch.arange(seq_len_i) >= pos).int()
             token_type_ids.append(ids)
 
         token_type_ids_cpu = torch.empty(
