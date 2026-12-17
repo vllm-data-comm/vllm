@@ -2,7 +2,7 @@
 
 > 状态：**方案 B 主路径已实现并通过轻量 Python UT，尚未完成生产验收**。本文同时记录目标协议与当前实现；第13章给出实际代码映射、已交付范围和未交付边界，不能用 UT 通过替代真实 UCX、同机多云、跨机多 DP 或长稳验证。
 >
-> 基线：vllm `c73d93d03b623c6a2a96386c3cca76d77debe8b3`；vllm-ascend `863029e970a71637ec785368e02b695638f04152`。开发分支：两仓均为 `feat/lwd-dynamic-membership`。
+> 基线：vllm `e475022d887fa90d05954b5f8ca5a7acad7db001`；vllm-ascend `9ec3a40643d940400870719871f420e13ce4442e`（动态成员配套提交 `b694985879af8008307bce2a0825d600e06b3ee1` 已合入）。开发分支：`feat/lwd-dynamic-membership`。
 >
 > 适用范围：`scene=lwd_cluster/edge_share`、`deployment.data_plane_comm=host`、UCX `in_process`、保留外部 API 网关。动态成员只支持这两种 scene 的 Host 组合；动态 `edge_share` 沿用与 `lwd_cluster` 相同的独立边 Engine、名称身份和发现建链，不启用旧共享 Engine。静态 HCCL/Host 保持原有拉起方式。HCCL device 数据面的动态建组和 sidecar 的按连接拆除不在本文范围内。
 
