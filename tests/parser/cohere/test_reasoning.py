@@ -192,7 +192,7 @@ class TestParserSelection:
         )
         assert cls is not None
         request = ChatCompletionRequest(messages=[], model="m")
-        assert request.to_sampling_params(1, {}).skip_special_tokens is True
+        assert request.skip_special_tokens
         cls(tokenizer).adjust_request(request)
         assert request.skip_special_tokens is False
 
