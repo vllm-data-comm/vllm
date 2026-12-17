@@ -108,14 +108,8 @@ class OffloadingEventsTracker:
     the final observed residency removal or :meth:`reset`.
     """
 
-    def __init__(
-        self,
-        config: OffloadingKVEventsConfig,
-        group_specs: dict[int, OffloadingEventGroupSpec] | None = None,
-    ):
+    def __init__(self, config: OffloadingKVEventsConfig):
         self.config = config
-        # Static classification survives resets and never asserts prefix residency.
-        self._group_specs = group_specs or {}
         self.self_describing_enabled = (
             config.enable_kv_cache_events and config.self_describing_kv_events
         )
@@ -356,14 +350,6 @@ class OffloadingEventsTracker:
         locality: str | None,
         ownership: str | None,
     ) -> BlockStored:
-        group_idx = get_offload_group_idx(key)
-        # Static classification is part of the self-describing contract only;
-        # legacy placeholders keep carrying just group_idx and the hash.
-        spec = (
-            self._group_specs.get(group_idx, OffloadingEventGroupSpec(None, None))
-            if self.self_describing_enabled
-            else OffloadingEventGroupSpec(None, None)
-        )
         return BlockStored(
             block_hashes=[
                 maybe_convert_block_hash(BlockHash(get_offload_block_hash(key)))
@@ -374,9 +360,7 @@ class OffloadingEventsTracker:
             block_size=0,
             medium=_MEDIUM_TO_EVENT_STR[medium],
             lora_name=None,
-            group_idx=group_idx,
-            kv_cache_spec_kind=spec.kv_cache_spec_kind,
-            kv_cache_spec_sliding_window=spec.kv_cache_spec_sliding_window,
+            group_idx=get_offload_group_idx(key),
             locality=locality,
             ownership=ownership,
         )
