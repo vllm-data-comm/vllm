@@ -8,9 +8,6 @@ from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import PIN_MEMORY, async_tensor_h2d
 from vllm.v1.worker.gpu.input_batch import InputBatch
 
-# Overridden on CPU in vllm/v1/worker/cpu/shm.py.
-GRAMMAR_BITMASK_BLOCK_SIZE = 8192
-
 
 def grammar_invalid_drafts(
     input_batch: InputBatch,
@@ -109,7 +106,7 @@ class StructuredOutputsWorker:
         num_masks = bitmask.shape[0]
         assert num_masks == len(mapping)
         vocab_size = logits.shape[-1]
-        BLOCK_SIZE = GRAMMAR_BITMASK_BLOCK_SIZE
+        BLOCK_SIZE = 8192
         grid = (num_masks, triton.cdiv(vocab_size, BLOCK_SIZE))
         _apply_grammar_bitmask_kernel[grid](
             logits,
