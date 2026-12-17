@@ -211,12 +211,10 @@ def backend_to_kernel_cls(
 
     elif backend == Fp8MoeBackend.AITER:
         from vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe import (
-            AiterFp8BlockExperts,
-            AiterFp8ChannelExperts,
-            AiterFp8TensorExperts,
+            AiterExperts,
         )
 
-        return [AiterFp8BlockExperts, AiterFp8TensorExperts, AiterFp8ChannelExperts]
+        return [AiterExperts]
 
     elif backend == Fp8MoeBackend.VLLM_CUTLASS:
         from vllm.model_executor.layers.fused_moe.experts.triton_cutlass_moe import (
