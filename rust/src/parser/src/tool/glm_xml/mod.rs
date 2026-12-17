@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-use vllm_tokenizer::DecodedText;
 use winnow::ascii::multispace0 as ws0;
 use winnow::combinator::{alt, eof, repeat, seq, terminated};
 use winnow::prelude::*;
@@ -115,8 +114,8 @@ impl GlmXmlToolParser {
         std::mem::take(&mut self.buffer)
     }
 
-    fn parse_into(&mut self, chunk: DecodedText, output: &mut ToolParserOutput) -> Result<()> {
-        self.buffer.push_str(&chunk.text);
+    fn parse_into(&mut self, chunk: &str, output: &mut ToolParserOutput) -> Result<()> {
+        self.buffer.push_str(chunk);
 
         while let Some((event, consumed_len)) = parse_buffered_event(&self.buffer, |input| {
             parse_next_glm_event(input, &mut self.mode, self.separator)
@@ -276,7 +275,7 @@ mod tests {
     use thiserror_ext::AsReport;
 
     use super::{Glm45MoeToolParser, Glm47MoeToolParser};
-    use crate::tool::test_utils::{collect_stream, split_by_chars, test_tokenizer, test_tools};
+    use crate::tool::test_utils::{collect_stream, split_by_chars, test_tools};
     use crate::tool::{ToolParser, ToolParserTestExt as _};
 
     fn glm45_tool_call(function_name: &str, params: &[(&str, &str)]) -> String {
@@ -326,8 +325,8 @@ mod tests {
         let tools = test_tools();
         let text = glm45_tool_call("get_weather", &[("city", "  Paris \n"), ("days", " 2 ")]);
         for mut parser in [
-            Glm45MoeToolParser::create(&tools, test_tokenizer()).unwrap(),
-            Glm47MoeToolParser::create(&tools, test_tokenizer()).unwrap(),
+            Glm45MoeToolParser::create(&tools).unwrap(),
+            Glm47MoeToolParser::create(&tools).unwrap(),
         ] {
             let output = parser.parse_complete(&text).unwrap();
             assert_eq!(
@@ -342,8 +341,8 @@ mod tests {
         let tools = test_tools();
         let text = glm45_tool_call("get_weather", &[("city", "  Paris \n"), ("days", " 2 ")]);
         for mut parser in [
-            Glm45MoeToolParser::create(&tools, test_tokenizer()).unwrap(),
-            Glm47MoeToolParser::create(&tools, test_tokenizer()).unwrap(),
+            Glm45MoeToolParser::create(&tools).unwrap(),
+            Glm47MoeToolParser::create(&tools).unwrap(),
         ] {
             let output = collect_stream(&mut *parser, &split_by_chars(&text, 7));
             assert_eq!(

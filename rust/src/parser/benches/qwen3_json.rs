@@ -9,7 +9,7 @@ use vllm_parser::tool::test_utils::{split_by_chars, test_tools};
 use vllm_parser::tool::{Qwen3JsonToolParser, Tool, ToolParser};
 
 mod utils;
-use utils::{feed_external_parser, feed_parser, openai_tools, test_tokenizer};
+use utils::{feed_external_parser, feed_parser, openai_tools};
 
 const CHUNK_CHARS: usize = 7;
 const LONG_NORMAL_TEXT_REPEATS: usize = 2048;
@@ -32,8 +32,7 @@ fn long_normal_text_fixture() -> String {
 }
 
 fn native_parser(tools: &[Tool]) -> Box<dyn ToolParser> {
-    Qwen3JsonToolParser::create(tools, test_tokenizer())
-        .expect("Qwen3 JSON parser should initialize")
+    Qwen3JsonToolParser::create(tools).expect("Qwen3 JSON parser should initialize")
 }
 
 fn run_stream_group(
