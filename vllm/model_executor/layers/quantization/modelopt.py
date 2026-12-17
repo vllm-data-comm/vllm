@@ -8,6 +8,7 @@ from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
+from torch.nn.parameter import Parameter
 
 import vllm.envs as envs
 from vllm.config import get_current_vllm_config_or_none
@@ -2078,7 +2079,7 @@ class KNvfp4Static(QuantKeyScheme):
             )
         # Raw max, no reciprocation — Marlin/cutlass want ModelOpt's amax/2688.
         weight_global_scale = layer.weight_scale_2.max().to(torch.float32)
-        replace_parameter(layer, "weight_global_scale", weight_global_scale)
+        layer.weight_global_scale = Parameter(weight_global_scale, requires_grad=False)
         del layer.weight_scale_2
 
 
@@ -2111,11 +2112,10 @@ class KNvfp4Dynamic(QuantKeyScheme):
                 "global NVFP4 scale for fused weights."
             )
         input_global_scale = layer.input_scale.max().to(torch.float32)
-        replace_parameter(layer, "input_global_scale", input_global_scale)
-        replace_parameter(
-            layer,
-            "input_global_scale_inv",
+        layer.input_global_scale = Parameter(input_global_scale, requires_grad=False)
+        layer.input_global_scale_inv = Parameter(
             (1.0 / layer.input_global_scale).to(torch.float32),
+            requires_grad=False,
         )
         del layer.input_scale
 
@@ -2171,10 +2171,12 @@ class KFp8StaticTensor(QuantKeyScheme):
                 )
             # Transposed here rather than in the kernel: ModelOpt maps each
             # fp8 key to exactly one kernel, so the layout is key-determined.
-            replace_parameter(layer, "weight", weight.t())
-            # The param keeps its checkpoint dims; Humming reads the (K, N) layout.
-            layer.processed_weight_dims = (0, 1)
-            replace_parameter(layer, "weight_scale", max_w_scale)
+            layer.weight = Parameter(weight.t(), requires_grad=False)
+            # The plain Parameter drops ModelWeightParameter's dim attributes;
+            # restore them for the transposed layout, which Humming reads.
+            layer.weight.input_dim = 0
+            layer.weight.output_dim = 1
+            layer.weight_scale = Parameter(max_w_scale, requires_grad=False)
         elif role is ACT:
             if torch.unique(layer.input_scale).numel() != 1:
                 logger.warning_once(
@@ -2183,7 +2185,7 @@ class KFp8StaticTensor(QuantKeyScheme):
                     "them to the max will likely reduce accuracy. Consider a "
                     "checkpoint with the same input scale for fused weights."
                 )
-            replace_parameter(layer, "input_scale", layer.input_scale.max())
+            layer.input_scale = Parameter(layer.input_scale.max(), requires_grad=False)
         else:
             self.reject(role)
 
@@ -2224,10 +2226,8 @@ class KFp8StaticChannel(QuantKeyScheme):
         weight, weight_scale, _ = process_fp8_weight_channel_strategy(
             layer.weight, layer.weight_scale.data
         )
-        replace_parameter(layer, "weight", weight)
-        # The param keeps its checkpoint dims; Humming reads the (K, N) layout.
-        layer.processed_weight_dims = (0, 1)
-        replace_parameter(layer, "weight_scale", weight_scale)
+        layer.weight = Parameter(weight, requires_grad=False)
+        layer.weight_scale = Parameter(weight_scale, requires_grad=False)
 
 
 class KFp8Block128(QuantKeyScheme):
@@ -2276,14 +2276,15 @@ class KFp8Block128(QuantKeyScheme):
     def process(self, layer, role) -> None:
         if role is not WEIGHT:
             self.reject(role)
-        s = layer.weight_scale.data
+        layer.weight = Parameter(layer.weight.data, requires_grad=False)
+        s = layer.weight_scale
         if s.dim() == 4:
             s = s.squeeze(1).squeeze(-1)  # [ob,1,ib,1] -> [ob,ib]
         elif s.dim() != 2:
             raise ValueError(
                 f"Unexpected FP8_PB_WO weight_scale shape {tuple(s.shape)}"
             )
-        replace_parameter(layer, "weight_scale", s.contiguous())
+        layer.weight_scale = Parameter(s.contiguous(), requires_grad=False)
 
 
 class KMxfp8Static(QuantKeyScheme):
@@ -2394,8 +2395,9 @@ def maybe_fuse_global_scales(layer) -> None:
     W4A4 has both -> computed; W4A16 has no input_global_scale -> skipped.
     """
     if hasattr(layer, "weight_global_scale") and hasattr(layer, "input_global_scale"):
-        replace_parameter(
-            layer, "alpha", layer.input_global_scale * layer.weight_global_scale
+        layer.alpha = Parameter(
+            layer.input_global_scale * layer.weight_global_scale,
+            requires_grad=False,
         )
 
 
@@ -2493,7 +2495,7 @@ class _Fp8PbWoPartialBlock(FormatScheme):
         layer._pbwo_logical_out = out
         padded = w.data.new_zeros(out + pad, w.shape[1])
         padded[:out].copy_(w.data)
-        replace_parameter(layer, "weight", padded)
+        layer.weight = Parameter(padded, requires_grad=False)
 
     def apply(self, layer, x, bias, kernel_apply):
         logical = getattr(layer, "_pbwo_logical_out", None)

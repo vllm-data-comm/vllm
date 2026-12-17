@@ -9,7 +9,6 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
     pack_quantized_values_into_int32,
     unpack_quantized_values_into_int32,
 )
-from vllm.model_executor.utils import replace_parameter
 from vllm.platforms import CpuArchEnum, current_platform
 from vllm.scalar_type import scalar_types
 
@@ -102,12 +101,11 @@ class CPUWNA16LinearKernel(MPLinearKernel):
         else:
             # w4a8 kernel always requires zp, allocate a fake zp
             assert self.w_zp_name
-            replace_parameter(
-                layer,
-                self.w_zp_name,
+            packed_zp = torch.nn.Parameter(
                 torch.ones(group_num, zp_output_size, dtype=torch.int32) * -2004318072,
+                requires_grad=False,
             )
-            packed_zp = getattr(layer, self.w_zp_name)
+            setattr(layer, self.w_zp_name, packed_zp)
 
         # FIXME: some bugs in convert_weight_packed_scale_zp with GPTQ format,
         # repack to AWQ weight

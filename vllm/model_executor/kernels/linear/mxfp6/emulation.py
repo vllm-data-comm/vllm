@@ -6,6 +6,7 @@ from functools import partial
 
 import torch
 import torch.nn.functional as F
+from torch.nn.parameter import Parameter
 
 from vllm.model_executor.layers.quantization.utils.mxfp4_utils import (
     quant_dequant_mxfp4,
@@ -79,7 +80,7 @@ class EmulationMxfp6LinearKernel(MxFp6LinearKernel):
         return True, None
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
-        pass
+        layer.weight_scale = Parameter(layer.weight_scale.data, requires_grad=False)
 
     def apply_weights(
         self,
