@@ -10,13 +10,13 @@
 from vllm.multimodal.processing import PromptUpdateDetails, cached_encode
 from vllm.tokenizers.hf import HfTokenizer
 
-from .internvl import InternVLChatImageProcessor, InternVLChatProcessor
+from .internvl import InternVLImageProcessor, InternVLProcessor
 
 
-class NVLMProcessor(InternVLChatProcessor):
+class NVLMProcessor(InternVLProcessor):
     def __init__(
         self,
-        image_processor: InternVLChatImageProcessor,
+        image_processor: InternVLImageProcessor,
         tokenizer: HfTokenizer,
         *,
         image_seq_length: int,
