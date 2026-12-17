@@ -90,7 +90,6 @@ steps:
 
 - label: ":nvidia: (B200) Spec Decode Eagle Nightly"
   key: spec-decode-eagle-nightly-b200
-  automatic_shard: true
   timeout_in_minutes: 25
   device: b200-k8s
   optional: true
@@ -103,7 +102,6 @@ steps:
   mirror:
     amd:
       label: ":amd: (MI355) Spec Decode Eagle Nightly"
-      automatic_shard: true
       dind: false
       device: mi355_1
       num_devices: 1
@@ -248,7 +246,6 @@ steps:
 
 - label: ":nvidia: (B200) Spec Decode Speculators + MTP Nightly"
   key: spec-decode-speculators-mtp-nightly-b200
-  automatic_shard: true
   timeout_in_minutes: 30
   device: b200-k8s
   optional: true
@@ -263,7 +260,6 @@ steps:
   mirror:
     amd:
       label: ":amd: (MI355) Spec Decode Speculators + MTP Nightly"
-      automatic_shard: true
       dind: false
       device: mi355_1
       num_devices: 1
