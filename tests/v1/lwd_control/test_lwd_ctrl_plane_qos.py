@@ -50,7 +50,7 @@ def _config_of(qos: LwdQoS | None) -> NS:
 class _Recorder:
     """Minimal listener for plane.start()."""
 
-    def on_peer_up(self, peer) -> None:
+    def on_peer_up(self, peer, *, session_id: str, boot_id: str) -> None:
         return None
 
     def on_message(self, peer, payload: bytes) -> None:

@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Any
 
 from vllm.config.lwd import LwdConnectionId, LwdTopologyIncrement
 from vllm.config.lwd.topology import LwdDPConnection
+from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_peer
 from vllm.lwd_logger import lwd_logger
 from vllm.outputs import RequestError
 from vllm.utils.network_utils import make_zmq_path
@@ -138,6 +140,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     lwd_role = "edge"
     scheduler: LwdEdgeScheduler
 
+    def __init__(self, *args: Any, lwd_dp_size: int, **kwargs: Any) -> None:
+        # This edge engine process's generation: an engine instance
+        # attribute, the single source every consumer is wired to
+        # explicitly -- _lwd_assemble passes it into the control-plane
+        # spec (hence into every hello), and the heartbeat re-registration
+        # passes it to the payload scrambler. A fresh UUID per process
+        # start is what rotates the payload-scramble factors on an edge
+        # restart without any operator action.
+        self._lwd_session_id = uuid.uuid4().hex
+        super().__init__(*args, lwd_dp_size=lwd_dp_size, **kwargs)
+
     def _lwd_assemble(self) -> None:
         # Runtime-added connections (elastic scale-out), keyed by
         # (cloud_id, dp_idx): the engine thread puts, the control-plane IO
@@ -203,7 +216,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # adopts into these — same reason the liveness accounts live here.
         self._lwd_clouds: dict[LwdConnectionId, LwdPeer] = {}
         self._lwd_coord_clients: dict[LwdConnectionId, LwdCoordClient] = {}
-        plane = self._lwd_start_control_plane()
+        plane = self._lwd_start_control_plane(generation=self._lwd_session_id)
         assert isinstance(plane, LwdEdgeControlPlane)
         handshake_timeout_s = plane.spec.config.handshake_timeout_s
         # Assembly-time anchor: while this wait runs the engine serves
@@ -501,6 +514,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             == (peer.instance_id, peer.dp_rank)
         ).connection_id
 
+    def _lwd_handle_peer_registered(
+        self, peer: LwdPeer, *, session_id: str, boot_id: str
+    ) -> None:
+        """Engine thread: bind the settled cloud's generation pair into the
+        payload scrambler. The wakeup ordering guarantees this lands before
+        any flight on the connection; a flight that still finds no pair is
+        a wiring bug and fails loudly there."""
+        lwd_register_scramble_peer(
+            self._lwd_connection_of(peer), session_id=session_id, boot_id=boot_id
+        )
+
     def _lwd_dispatch_message(
         self, peer: LwdPeer, msg: LwdMessage, extra: LwdExtra
     ) -> bool:
@@ -513,8 +537,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         if (peer.instance_id, peer.dp_rank) in self._lwd_draining_connections:
             return True
         if isinstance(msg, LwdCloudHeartbeat):
-            self._lwd_heartbeat.note_activity(
-                self._lwd_connection_of(peer), heartbeat_boot_id=msg.boot_id
+            connection = self._lwd_connection_of(peer)
+            self._lwd_heartbeat.note_activity(connection, heartbeat_boot_id=msg.boot_id)
+            # Every beat re-registers the generation pair: after a cloud
+            # restart the new accept settles no new peer (the cloud is
+            # already in the plane's registered set), so this is the path
+            # that rotates the pair. Same value as at handshake -> silent.
+            lwd_register_scramble_peer(
+                connection,
+                session_id=self._lwd_session_id,
+                boot_id=msg.boot_id,
             )
             return True
         if isinstance(msg, LwdCloudParamsNotify):

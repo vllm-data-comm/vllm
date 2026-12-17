@@ -301,8 +301,19 @@ def _host_qos_defaults(qos: LwdQoS | None) -> LwdQoS:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdScramble:
+    """Transport obfuscation of the shared deployment.
+
+    The flight seed binds six factors (v4): ``custom_factor`` here plus the
+    per-connection ``session_edge`` / ``boot_cloud`` generations and the
+    per-flight channel / seqno / num_elements, all derived in-process on
+    both peers -- the seed itself never crosses the wire.
+
+    An unset ``custom_factor`` selects the scrambler's built-in default
+    constant, so enabling the feature needs no configuration at all; when
+    used as a real secret, supply it out of band (mounted file, not git).
+    """
+
     enable: StrictBool = False
-    device_id: LwdString | None = None
     custom_factor: LwdString | None = None
 
 
