@@ -228,8 +228,6 @@ inverse_std_variences = "inverse_std_variences"
 top_id_ths = "top_id_ths"
 
 [tool.typos.default.extend-words]
-MoNE = "MoNE"
-mone = "mone"
 Hel = "Hel"
 wether = "wether"
 iy = "iy"
