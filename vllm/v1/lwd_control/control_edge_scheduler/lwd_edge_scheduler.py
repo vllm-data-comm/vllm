@@ -1099,10 +1099,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 self.lwd_model_family.release(request_id)
 
     def _lwd_validate_request(self, request: Request) -> None:
-        """Mode boundary validation (edge capability surface): reject
-        client-provided prompt_embeds/pooling/sampling params not carried
-        on the wire; violations raise ValueError and are rejected before
-        enqueueing."""
+        """Validate client-provided embeddings and multimodal inputs."""
         if request.prompt_embeds is not None:
             raise ValueError(
                 f"[LWD] prefill-only mode does not accept client-provided "
@@ -1110,28 +1107,6 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 "is the embedding owner"
             )
         self._lwd_validate_mm_request(request)
-        if request.pooling_params is not None:
-            raise ValueError(
-                "[LWD] prefill-only mode does not support pooling requests "
-                f"(request {request.request_id})"
-            )
-        sp = request.sampling_params
-        unsupported = [
-            name
-            for name, value in (
-                ("logit_bias", sp.logit_bias),
-                ("allowed_token_ids", sp.allowed_token_ids),
-                ("logprobs", sp.logprobs),
-            )
-            if value is not None
-        ]
-        if unsupported:
-            raise ValueError(
-                "[LWD] prefill-only mode does not support sampling "
-                f"param(s) {', '.join(unsupported)} "
-                f"(request {request.request_id}): not carried on the "
-                "edge->cloud wire, cloud would silently sample without them"
-            )
 
     def _lwd_validate_mm_request(self, request: Request) -> None:
         """Multimodal allowlist: image only (the merge/mrope chain is

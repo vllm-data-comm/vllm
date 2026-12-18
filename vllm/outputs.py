@@ -10,12 +10,26 @@ import numpy as np
 import torch
 from typing_extensions import TypeVar
 
+from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.logger import init_logger
 from vllm.logprobs import PromptLogprobs, SampleLogprobs
 from vllm.lora.request import LoRARequest
 from vllm.v1.metrics.stats import RequestSpecDecodeMetrics, RequestStateStats
 
 logger = init_logger(__name__)
+
+
+@dataclass(frozen=True)
+class RequestError:
+    """A request-level error that does not mark the engine as unhealthy."""
+
+    code: str
+    message: str
+
+    def to_exception(self) -> GenerationError | VLLMValidationError:
+        if self.code == "validation_error":
+            return VLLMValidationError(self.message)
+        return GenerationError(self.message)
 
 
 @dataclass
