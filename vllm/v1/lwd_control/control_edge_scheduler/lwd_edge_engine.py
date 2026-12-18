@@ -28,6 +28,7 @@ from vllm.config.lwd.topology import LwdDPConnection
 from vllm.lwd_logger import lwd_logger
 from vllm.utils.network_utils import make_zmq_path
 from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType
+from vllm.v1.engine.lwd_step_trace import step_trace
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_coord_client import (
     LwdCoordClient,
 )
@@ -510,11 +511,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # which shares the GIL with the only scheduling thread: debug,
             # not info.
             lwd_logger.debug(
-                "[edge] c2e received from %s reqs=%d hidden_numel=%d",
+                "[edge] c2e received from %s reqs=%d hidden_numel=%d "
+                "[down-v1] notify %d %d %d %d %d",
                 connection_id,
                 len(msg.req_ids),
                 msg.hidden_num_elements,
+                connection_id.edge_id,
+                connection_id.cloud_id,
+                connection_id.dp_idx,
+                msg.down_seqno,
+                time.monotonic_ns(),
             )
+            if step_trace:
+                step_trace.notify(
+                    msg.down_seqno, len(self.scheduler.unembed_notify_queue)
+                )
             self.scheduler.unembed_notify_queue.append((connection_id, msg))
             self.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, None))
             return True

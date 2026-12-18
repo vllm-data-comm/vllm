@@ -526,7 +526,8 @@ class LwdEdgeExecutionMixin:
         # total = the whole edge tail
         lwd_logger.debug(
             "[Lwd][perf] unembed seqno=%s post_recv=%.2f wait_tensor=%.2f "
-            "lm_head=%.2f select=%.2f total=%.2fms reqs=%d",
+            "lm_head=%.2f select=%.2f total=%.2fms reqs=%d "
+            "[down-v1] done %d %d %d %d %d %d %d %d %d",
             seqno,
             (_t_post - _t0) * 1000,
             (_t_tensor - _t_post) * 1000,
@@ -534,6 +535,15 @@ class LwdEdgeExecutionMixin:
             (_t_sel - _t_lm) * 1000,
             (_t_sel - _t0) * 1000,
             len(batch_meta.req_ids),
+            connection.edge_id,
+            connection.cloud_id,
+            connection.dp_idx,
+            seqno,
+            int(_t0 * 1e9),
+            int(_t_tensor * 1e9),
+            int(_t_sel * 1e9),
+            hidden_states.shape[0],
+            sum(batch_meta.num_accept_tokens),
         )
         output = self._lwd_watermarked_output()
         output.req_ids = batch_meta.req_ids
