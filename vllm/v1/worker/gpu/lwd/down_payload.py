@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import numpy as np
 import torch
@@ -39,6 +39,12 @@ class LwdDownSelection(NamedTuple):
     seg_lens_host: list[int] | None
 
 
+class LwdDownSpecIndices(NamedTuple):
+    data: np.ndarray | torch.Tensor
+    n_rows: int
+    valid_lens: np.ndarray
+
+
 @dataclass
 class LwdDownPayloadBuilder:
     device: torch.device
@@ -52,22 +58,58 @@ class LwdDownPayloadBuilder:
         )
 
     def build(self, batch: LwdDownBatch) -> LwdDownPayload | None:
-        sampled = batch.sampled_token_ids
-        if sampled.dim() != 2:
-            return None
-        if batch.num_sampled_tokens is not None:
-            positions = torch.arange(sampled.shape[1], device=sampled.device)
-            sampled = sampled.masked_fill(
-                positions.unsqueeze(0) >= batch.num_sampled_tokens.unsqueeze(1), -1
-            )
-            batch = batch._replace(sampled_token_ids=sampled)
-        valid = batch.valid_rows[: len(batch.req_ids)].astype(bool)
-        if batch.num_draft_tokens_per_req is None:
-            selection = self._pack_plain_rows(batch, valid)
-        else:
-            selection = self._pack_spec_rows(batch, valid)
-        if selection is None:
-            return None
+        payloads = self.build_many([batch])
+        return payloads[0] if payloads else None
+
+    def build_many(self, batches: list[LwdDownBatch]) -> list[LwdDownPayload]:
+        prepared_batches: list[tuple[LwdDownBatch, np.ndarray]] = []
+        spec_indices: dict[int, LwdDownSpecIndices] = {}
+        for batch in batches:
+            sampled = batch.sampled_token_ids
+            if sampled.dim() != 2:
+                continue
+            if batch.num_sampled_tokens is not None:
+                positions = torch.arange(sampled.shape[1], device=sampled.device)
+                sampled = sampled.masked_fill(
+                    positions.unsqueeze(0) >= batch.num_sampled_tokens.unsqueeze(1), -1
+                )
+                batch = batch._replace(sampled_token_ids=sampled)
+            valid = batch.valid_rows[: len(batch.req_ids)].astype(bool)
+            batch_index = len(prepared_batches)
+            prepared_batches.append((batch, valid))
+            if batch.num_draft_tokens_per_req is not None:
+                indices = self._prepare_spec_indices(batch, valid)
+                if indices is not None:
+                    spec_indices[batch_index] = indices
+
+        if spec_indices:
+            self._stage_spec_indices(spec_indices)
+
+        ready_event = torch.cuda.Event()
+        payloads = []
+        for batch_index, (batch, valid) in enumerate(prepared_batches):
+            if batch.num_draft_tokens_per_req is None:
+                selection = self._pack_plain_rows(batch, valid)
+            else:
+                indices = spec_indices.get(batch_index)
+                if indices is None:
+                    continue
+                selection = self._pack_spec_rows(batch, indices)
+            if selection is not None:
+                payloads.append(
+                    self._build_payload(batch, valid, selection, ready_event)
+                )
+        if payloads:
+            ready_event.record()
+        return payloads
+
+    def _build_payload(
+        self,
+        batch: LwdDownBatch,
+        valid: np.ndarray,
+        selection: LwdDownSelection,
+        ready_event: torch.cuda.Event,
+    ) -> LwdDownPayload:
         hidden_packet, ranks_list, counts_dev, seg_lens_host = selection
         if seg_lens_host is not None:
             assert counts_dev is not None
@@ -76,8 +118,6 @@ class LwdDownPayloadBuilder:
             n_req = int(valid.sum())
             counts_dev = torch.ones(n_req, dtype=torch.int32, device=self.device)
             meta_dev = torch.cat(ranks_list + [counts_dev, counts_dev])
-        ready_event = torch.cuda.Event()
-        ready_event.record()
         req_ids = [req_id for req_id, keep in zip(batch.req_ids, valid) if keep]
         return LwdDownPayload(
             hidden_packet,
@@ -87,6 +127,23 @@ class LwdDownPayloadBuilder:
             req_ids,
             batch.connection,
         )
+
+    def _stage_spec_indices(self, spec_indices: dict[int, LwdDownSpecIndices]) -> None:
+        host_indices = [
+            cast(np.ndarray, indices.data) for indices in spec_indices.values()
+        ]
+        merged = (
+            host_indices[0] if len(host_indices) == 1 else np.concatenate(host_indices)
+        )
+        device_data = self._index_staging.stage_to_device(merged, merged.size)
+        offset = 0
+        for batch_index, indices in spec_indices.items():
+            size = cast(np.ndarray, indices.data).size
+            spec_indices[batch_index] = indices._replace(
+                data=device_data[offset : offset + size]
+            )
+            offset += size
+        assert offset == device_data.numel()
 
     def _pack_plain_rows(
         self, batch: LwdDownBatch, valid: np.ndarray
@@ -102,9 +159,9 @@ class LwdDownPayloadBuilder:
         hidden_packet = torch.cat([batch.sample_hidden_states[i : i + 1] for i in idx])
         return LwdDownSelection(hidden_packet, ranks, None, None)
 
-    def _pack_spec_rows(
+    def _prepare_spec_indices(
         self, batch: LwdDownBatch, valid: np.ndarray
-    ) -> LwdDownSelection | None:
+    ) -> LwdDownSpecIndices | None:
         assert batch.num_draft_tokens_per_req is not None
         seg_lens_np = batch.num_draft_tokens_per_req.astype(np.int32) + 1
         seg_starts = np.cumsum(seg_lens_np) - seg_lens_np
@@ -124,8 +181,16 @@ class LwdDownPayloadBuilder:
         indices = np.concatenate(
             [req_idx_np, pos_idx_np, row_sel_np, valid_indices, valid_lens]
         )
-        buf = self._index_staging.stage_to_device(indices, indices.size)
-        n_valid = valid_indices.size
+        return LwdDownSpecIndices(indices, n_rows, valid_lens)
+
+    def _pack_spec_rows(
+        self, batch: LwdDownBatch, indices: LwdDownSpecIndices
+    ) -> LwdDownSelection:
+        buf = cast(torch.Tensor, indices.data)
+        n_rows = indices.n_rows
+        valid_lens = indices.valid_lens
+        n_valid = valid_lens.size
+        total_rows = batch.sample_hidden_states.shape[0]
         req_d, pos_d = buf[:n_rows], buf[n_rows : 2 * n_rows]
         sel_d = buf[2 * n_rows : 3 * n_rows]
         vidx_d = buf[3 * n_rows : 3 * n_rows + n_valid]

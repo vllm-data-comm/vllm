@@ -177,18 +177,16 @@ class LwdCloudModelRunnerMixin(GPUModelRunner):
         request_connections = {
             req_id: self._lwd_request_connection(req_id) for req_id in req_ids
         }
-        payloads = []
+        batches = []
         for connection in sorted(set(request_connections.values())):
             connection_rows = batch.valid_rows & np.asarray(
                 [request_connections[req_id] == connection for req_id in req_ids],
                 dtype=np.bool_,
             )
-            payload = self._lwd_down_builder.build(
+            batches.append(
                 batch._replace(valid_rows=connection_rows, connection=connection)
             )
-            if payload is not None:
-                payloads.append(payload)
-        return payloads
+        return self._lwd_down_builder.build_many(batches)
 
     def sample(
         self,
