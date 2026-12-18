@@ -17,6 +17,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdEdgeControlPlaneSpec,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdRunnerKind
+from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_dp_source
 
 # The topology address may be unreachable from inside the host (NAT,
 # containers), so the cloud binds every interface of the address family.
@@ -138,7 +139,11 @@ def _lwd_edge_spec(
     """Endpoints of the cloud DP ranks this edge engine connects to.
 
     One edge process serves every DP connection of its instance: link i
-    connects to the cloud DP rank of DP index i.
+    connects to the cloud DP rank of DP index i. Each endpoint embeds
+    ITS OWN edge DP's addr as the source (libzmq 'tcp://src:0;dst:port'
+    connect syntax) — host comm does not force one edge's DPs onto a
+    single addr, so a multi-NIC edge pairs each DP through its own
+    egress; None keeps the kernel-chosen source.
     """
     connections = sorted(lwd_config.connections, key=lambda c: c.connection_id)
     cloud_dp_sizes = {cloud.id: len(cloud.dp) for cloud in lwd_config.topology.clouds}
@@ -151,7 +156,12 @@ def _lwd_edge_spec(
         dp_rank=dp_rank,
         dp_size=dp_size,
         cloud_endpoints=tuple(
-            make_zmq_path("tcp", c.cloud.addr, c.cloud.ctrl_port)
+            make_zmq_path(
+                "tcp",
+                c.cloud.addr,
+                c.cloud.ctrl_port,
+                source_addr=lwd_ctrl_dp_source(c.edge.addr),
+            )
             for c in connections
             if c.cloud.ctrl_port is not None
         ),

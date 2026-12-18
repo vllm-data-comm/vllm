@@ -87,6 +87,9 @@ class LwdEdgeProbeManager:
     def __init__(self, vllm_config: Any, wakeup: Callable[[], None]) -> None:
         self._vllm_config = vllm_config
         self._wakeup = wakeup
+        # coordination.source_ip is the prefix-cache coordination pool's own
+        # knob (a separate network from the edge-cloud control plane's
+        # dp.addr domain); OS routing decides the source when omitted.
         coordination = vllm_config.lwd_config.coordination
         self._source_ip = validate_source_ip(
             coordination.source_ip if coordination is not None else None

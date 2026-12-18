@@ -44,6 +44,7 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_executor_proxy import (
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_prefix_control import (
     LwdEdgePrefixControl,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import lwd_ctrl_dp_source
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_probe import (
     LwdEdgeProbeManager,
     LwdProbeCompletion,
@@ -365,7 +366,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             self._lwd_runtime_connections[key] = connection
             self.scheduler.lwd_add_runtime_connection(connection.connection_id)
             plane.add_link(
-                make_zmq_path("tcp", connection.cloud.addr, connection.cloud.ctrl_port),
+                # THIS connection's edge DP addr as the source (libzmq
+                # 'tcp://src:0;dst:port' connect syntax): host comm permits
+                # per-DP addrs on one edge, each pairing through its own
+                # egress under source-based policy routing.
+                make_zmq_path(
+                    "tcp",
+                    connection.cloud.addr,
+                    connection.cloud.ctrl_port,
+                    source_addr=lwd_ctrl_dp_source(connection.edge.addr),
+                ),
                 connection.connection_id,
                 len(
                     increment.new_topology.instance(
