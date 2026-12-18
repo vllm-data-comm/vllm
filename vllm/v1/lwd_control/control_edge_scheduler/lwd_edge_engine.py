@@ -24,8 +24,9 @@ from collections import deque
 from typing import Any
 
 from vllm.config.lwd import LwdConnectionId
+from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_logger
-from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType
+from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequest, EngineCoreRequestType
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_coord_client import (
     LwdCoordClient,
 )
@@ -90,6 +91,10 @@ LWD_PREFIX_READY_TIMEOUT_S = 60.0
 # total) before failing: by then the cloud stopped reading or is gone.
 _LWD_SEND_RETRY_STEPS = 5
 _LWD_SEND_RETRY_INTERVAL_S = 0.2
+
+
+class LwdUnsupportedRequestError(VLLMValidationError):
+    """The edge cannot honor a requested capability."""
 
 
 class LwdEdgeEngineCore(LwdBaseEngineCore):
@@ -328,6 +333,33 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     # ------------------------------------------------------------------ #
     # Engine interface overrides                                         #
     # ------------------------------------------------------------------ #
+    def preprocess_add_request(self, request: EngineCoreRequest) -> tuple[Request, int]:
+        # Reject unsupported parameters on the request-scoped input path,
+        # before the engine loop can probe a cloud or enqueue the request.
+        params = request.sampling_params
+        if params is not None:
+            unsupported = [
+                name
+                for name in ("logit_bias", "allowed_token_ids", "logprobs")
+                if getattr(params, name) is not None
+            ]
+            if unsupported:
+                raise LwdUnsupportedRequestError(
+                    "[LWD] prefill-only mode does not support sampling "
+                    f"param(s) {', '.join(unsupported)}"
+                )
+        return super().preprocess_add_request(request)
+
+    def _handle_request_validation_error(
+        self, request: EngineCoreRequest, error: VLLMValidationError
+    ) -> None:
+        if not isinstance(error, LwdUnsupportedRequestError):
+            return super()._handle_request_validation_error(request, error)
+        lwd_logger.error(
+            "[Lwd][edge] request rejected req=%s: %s", request.request_id, error
+        )
+        self._send_request_validation_error(request, error)
+
     def add_request(self, request: Request, _request_wave: int = 0) -> None:
         lwd_logger.info(
             "[edge] request received req=%s tokens=%d (admit + announce)",
@@ -518,7 +550,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         """Announce the request to one cloud DP rank, packing the sampling
         fields from the shared table."""
         sampling_params = request.sampling_params
-        assert sampling_params is not None, "admission rejects pooling requests"
+        assert sampling_params is not None, "LWD generation requires sampling_params"
         values: dict[str, Any] = {
             f: getattr(sampling_params, f) for f in LWD_SAMPLING_DEFAULTS
         }
