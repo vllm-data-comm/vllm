@@ -35,6 +35,37 @@ def source(text):
     return None
 
 
+def origin(name, args, parent):
+    call = str(args.get("CallFrom", "")).replace(chr(92), "/")
+    # Python function events carry the caller's line, not the callee's body.
+    # Only a directly invoked builtin can attribute that line to an op.
+    if name.startswith(("<built-in", "<method", "<slot wrapper")):
+        match = re.search(r"([^/]+[.]py):(\d+)$", call)
+        if match:
+            file, line = match.groups()
+            direct = source(call)
+            if direct or "/" not in call:
+                path = direct[0].rsplit(":", 1)[0] if direct else file
+                fn = "?"
+                if parent and parent[1]:
+                    caller = parent[1][0].rsplit(":", 1)
+                    if caller[0].split("/")[-1] == file:
+                        path, fn = caller
+                return path + ":" + fn, line
+    for key in ("Call stack", "Call Stack", "call_stack", "Python stack", "Stack"):
+        loc = source(str(args.get(key, "")))
+        if loc:
+            return loc
+    local = source(name)
+    short = re.fullmatch(r"([^/\\]+[.]py)\((\d+)\): (.+)", name)
+    if short and not local:
+        file, line, fn = short.groups()
+        local = file + ":" + fn, line
+    if local:
+        return local[0], "frame@" + local[1]
+    return parent[1] if parent else None
+
+
 def kind(name):
     api = name.split("(")[0].strip()
     if SYNC.fullmatch(api):
@@ -58,6 +89,7 @@ class Trace:
         self.lines = defaultdict(Counter)
         self.order = Counter()
         self.nsteps = 0
+        self.step_ids = set()
         self.coverage = Counter()
         self.path = path
         opener = gzip.open if path.suffix == ".gz" else open
@@ -86,20 +118,12 @@ class Trace:
             while active and active[-1][0] <= start:
                 active.pop()
             parent = next((p for p in reversed(active) if p[0] >= end), None)
-            if name.startswith("ProfilerStep#"):
-                self.nsteps += 1
+            if re.match(r"^(?:ProfilerStep|Step)#\d+", name):
+                self.step_ids.add(name)
+                self.nsteps = len(self.step_ids)
                 prev = None
             args = e.get("args") or {}
-            loc = source(name) or source(
-                str(
-                    args.get("Call stack")
-                    or args.get("Call Stack")
-                    or args.get("call_stack")
-                    or ""
-                )
-            )
-            if not loc and parent:
-                loc = parent[1]
+            loc = origin(name, args, parent)
             op = parent[2] if parent else ""
             category = kind(name)
             if category == "算子调用":
@@ -135,6 +159,7 @@ def report(traces):
             print("未找到框架调用栈；请启用 with_stack，未关联项不能定位到源码。")
     if not all(t.nsteps > 0 for t in traces):
         raise SystemExit("缺少 ProfilerStep#，请用 --steps 逐份提供实际采集步数")
+    print("L数字=调用栈行；frame@=外围帧，不能确定触发行。短文件名可能重名。")
     print("次数/步 | Host 含子调用 us/步 | 热点行；相同次数公共项不列。")
     print("算子、Python 调用不能证明同步；未关联项及单侧缺失需复核覆盖。")
     for a, b in zip(traces, traces[1:]):
@@ -146,6 +171,9 @@ def report(traces):
                 continue
             u, v = [t.us[key] / t.nsteps for t in (a, b)]
             rows[key[0]].append((abs(v - u), key, x, y, u, v))
+        for cat in ["同步API", "拷贝API"]:
+            if bool(a.coverage[cat]) != bool(b.coverage[cat]):
+                print(cat, "仅单侧可见，先核实采集级别；差值不代表已消除")
         for cat in ["同步API", "拷贝API", "算子调用", "Python调用"]:
             print(cat, len(rows[cat]), "项变化")
             for _, key, x, y, u, v in sorted(rows[cat], reverse=True)[:20]:
@@ -185,9 +213,136 @@ def capture(url, seconds):
         post("stop_profile")
 
 
+def selfcheck():
+    import tempfile
+
+    import torch
+    from torch.profiler import ProfilerActivity, profile, record_function
+
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for extra in (False, True, False):
+            path = Path(tmp) / f"{len(paths)}.json"
+            paths.append(path)
+            with profile(activities=[ProfilerActivity.CPU], with_stack=True) as prof:
+                for idx in range(3):
+                    with record_function(f"ProfilerStep#{idx}"):
+                        values = torch.arange(4)
+                        int(values[0])
+                        if extra:
+                            values.nonzero().flatten().tolist()
+                            int(values[1])
+            prof.export_chrome_trace(str(path))
+        traces = [Trace(p, None) for p in paths]
+        for op, want in [("aten::nonzero", [0, 3, 0]), ("aten::item", [3, 6, 3])]:
+            got = [sum(v for k, v in t.count.items() if k[1] == op) for t in traces]
+            if got != want:
+                raise SystemExit(f"{op}: {got} != {want}")
+        import inspect
+
+        lines, first = inspect.getsourcelines(selfcheck)
+        expected = str(
+            first
+            + next(
+                i
+                for i, line in enumerate(lines)
+                if line.strip().startswith("values.nonzero(")
+            )
+        )
+        for label in ("aten::nonzero", "tolist"):
+            hits = sum(
+                counter[expected]
+                for k, counter in traces[1].lines.items()
+                if label in k[1]
+            )
+            if hits != 3:
+                raise SystemExit(f"{label}: 直接代码行不完整 {hits}/3；检查栈支持")
+        report(traces)
+        print("PASS CPU Tensor 差分；不代表 NPU 同步已验证")
+
+
+def npucheck(directory):
+    import torch
+    import torch_npu
+
+    directory = directory.resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    api = torch_npu.profiler
+    data = torch.arange(16, device="npu")
+    torch.npu.synchronize()
+    config = api._ExperimentalConfig(profiler_level=api.ProfilerLevel.Level1)
+    with api.profile(
+        activities=[api.ProfilerActivity.CPU, api.ProfilerActivity.NPU],
+        with_stack=True,
+        experimental_config=config,
+        on_trace_ready=api.tensorboard_trace_handler(str(directory)),
+    ) as prof:
+        for i in range(3):
+            data.nonzero().flatten().tolist()
+            int(data[0])
+            torch.npu.synchronize()
+            prof.step()
+    files = list(directory.rglob("trace_view.json"))
+    if len(files) != 1:
+        raise SystemExit(
+            f"未找到唯一 trace_view.json，等待导出完成后运行 inspect {directory}"
+        )
+    inspect_trace(files[0], True)
+
+
+def resolve(path):
+    if path.is_file():
+        return path
+    files = sorted(
+        p
+        for p in path.rglob("*")
+        if p.is_file()
+        and p.name.endswith(
+            (
+                "trace_view.json",
+                "trace_view.json.gz",
+                ".pt.trace.json",
+                ".pt.trace.json.gz",
+            )
+        )
+    )
+    if len(files) != 1:
+        for idx, file in enumerate(files[:40]):
+            print(idx, file)
+        raise SystemExit(
+            f"{path}: {len(files)} 份轨迹。请指定相同角色和 rank 的单个文件"
+        )
+    return files[0]
+
+
+def inspect_trace(path, strict=False):
+    t = Trace(resolve(path), None)
+    print(t.path, "steps=", t.nsteps, dict(t.coverage))
+    sync = linked = 0
+    for key, num in t.count.items():
+        if key[0] == "同步API":
+            sync += num
+            if key[3] != "未关联":
+                linked += num
+    print(f"同步 API {sync}，同线程或自带栈关联 {linked}")
+    for key, n in sorted(
+        t.count.items(), key=lambda item: (item[0][0] != "同步API", -item[1])
+    )[:20]:
+        print(n, *key, t.lines[key].most_common(2))
+    if not sync or not linked:
+        print("同步定位覆盖不足；不能据此判断业务无同步。")
+        if strict:
+            raise SystemExit(2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True)
+    sub.add_parser("selfcheck").set_defaults(check=True)
+    for command in ("npucheck", "inspect"):
+        mode = sub.add_parser(command)
+        mode.add_argument("path", type=Path)
+        mode.set_defaults(action=command)
     cap = sub.add_parser("capture")
     cap.add_argument("url")
     cap.add_argument("seconds", type=float)
@@ -195,7 +350,13 @@ def main():
     diff.add_argument("files", nargs="+", type=Path)
     diff.add_argument("--steps", type=int, nargs="+")
     args = parser.parse_args()
-    if hasattr(args, "url"):
+    if getattr(args, "action", None) == "npucheck":
+        npucheck(args.path)
+    elif getattr(args, "action", None) == "inspect":
+        inspect_trace(args.path)
+    elif hasattr(args, "check"):
+        selfcheck()
+    elif hasattr(args, "url"):
         capture(args.url, args.seconds)
     else:
         if len(args.files) not in (2, 3) or (
