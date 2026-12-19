@@ -243,9 +243,6 @@ class LwdEdgeRuntimeAdapter:
         self._engine._lwd_serviceable_connections.discard(runtime_key)
         self._engine._lwd_cloud_params.pop(real_id, None)
         self._engine._lwd_clouds.pop(real_id, None)
-        client = self._engine._lwd_coord_clients.pop(real_id, None)
-        if client is not None:
-            client.shutdown()
         self._engine._lwd_probe_manager.unregister_connection(real_id)
         self._engine._lwd_heartbeat.forget(real_id)
         self._engine._lwd_draining_connections.discard(runtime_key)
