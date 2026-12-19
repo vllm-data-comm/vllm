@@ -1009,7 +1009,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     )
                     for candidate in completion.candidates
                 }
-                target = self.scheduler.lwd_select_probe_target(
+                target, tied = self.scheduler.lwd_plan_probe_activation(
                     completion.request, hits
                 )
                 candidate = next(
@@ -1021,13 +1021,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     None,
                 )
                 manager = self._lwd_probe_manager
-                if isinstance(manager, LwdEdgeProbeManager) and not manager.activate(
-                    completion, target, candidate
-                ):
+                if not isinstance(manager, LwdEdgeProbeManager):
+                    continue
+                if not manager.activate(completion, target, candidate):
                     lwd_logger.warning(
                         "[edge-probe] stale activation req=%s ignored",
                         completion.request.request_id,
                     )
+                elif tied:
+                    # The next completion in this batch may precede either
+                    # activation reply. Advance on submission, never on reply.
+                    self.scheduler.lwd_record_probe_tie(target)
                 continue
             if completion.activation_error is not None:
                 lwd_logger.error(

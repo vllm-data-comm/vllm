@@ -303,6 +303,7 @@ def test_routing_excludes_silent_routes_but_fails_open() -> None:
         _lwd_accounts={cid: LwdCloudDpAccount(cid) for cid in (alive, dead)},
         _lwd_route={},
         _lwd_last_engine=-1,
+        _lwd_last_routed={},
         _lwd_silent_routes=frozenset({dead}),
     )
     stub._lwd_route_request = MethodType(LwdEdgeScheduler._lwd_route_request, stub)

@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import ast
 import threading
+from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from runpy import run_path
 from types import SimpleNamespace
 from typing import Any
 from urllib.error import HTTPError
@@ -463,24 +465,34 @@ def test_named_edge_route_log_uses_string_formatting() -> None:
         for node in scheduler_class.body
         if isinstance(node, ast.FunctionDef) and node.name == "_lwd_route_request"
     )
+    helpers = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"_lwd_first_connection", "_lwd_route_order"}
+    ]
     module = ast.Module(
         body=[
+            *helpers,
             ast.ClassDef(
                 name="LwdSchedulerUnderTest",
                 bases=[],
                 keywords=[],
                 body=[method],
                 decorator_list=[],
-            )
+            ),
         ],
         type_ignores=[],
     )
     ast.fix_missing_locations(module)
     rendered = []
+    health = run_path(str(path.with_name("lwd_cloud_health.py")))
     scope: dict[str, Any] = {
+        "bisect_right": bisect_right,
+        "lwd_rotate_targets": health["lwd_rotate_targets"],
         "lwd_logger": SimpleNamespace(
             info=lambda fmt, *args: rendered.append(fmt % args)
-        )
+        ),
     }
     exec(compile(module, str(path), "exec"), scope)
     scheduler = scope["LwdSchedulerUnderTest"]()
@@ -492,6 +504,7 @@ def test_named_edge_route_log_uses_string_formatting() -> None:
     scheduler._lwd_silent_routes = frozenset()
     scheduler._lwd_route = {}
     scheduler._lwd_last_engine = -1
+    scheduler._lwd_last_routed = {}
 
     assert scheduler._lwd_route_request("request-1", "edge-a") is key
     assert rendered[0].startswith("[edge-route] req=request-1 edge=edge-a -> ")

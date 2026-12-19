@@ -23,6 +23,7 @@ single-cloud behaviour.
 from __future__ import annotations
 
 import copy
+from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -117,6 +118,21 @@ def _lwd_first_connection(
     )
 
 
+def _lwd_route_order(
+    connections: tuple[LwdConnectionId, ...],
+    edge_id: int | str,
+    last: LwdConnectionId | None,
+) -> tuple[LwdConnectionId, ...]:
+    """Rotate one logical edge's routes without consuming an admission."""
+    routes = tuple(cid for cid in connections if cid.edge_id == edge_id)
+    if last is None:
+        start = _lwd_first_connection(routes, edge_id)
+    else:
+        # Continue in sorted order even if the last connection has left.
+        start = bisect_right(routes, last)
+    return routes[start:] + routes[:start]
+
+
 class LwdEdgeScheduler(LwdBaseScheduler):
     """Per-cloud-DP routing/gating + chunked prefill scheduling +
     control-plane egress (RangeNotify/seqno)."""
@@ -166,12 +182,17 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         }
         self._lwd_route: dict[str, LwdConnectionId] = {}
         """Request id -> full connection, pinned at admission."""
+        # Coordinated requests rotate only when submitting a tied probe winner.
+        # Admission must not replay turns when activations finish out of order.
+        coordination = lwd_config.coordination
+        self._lwd_last_routed: dict[int | str, LwdConnectionId] | None = (
+            None if coordination is not None and coordination.enabled else {}
+        )
+        self._lwd_last_tied_probe: dict[int | str, LwdConnectionId] = {}
         self._lwd_last_engine = (
             _lwd_first_connection(connections, self._lwd_instance_id) - 1
         )
-        """Round-robin anchor shared by routing and engine picking; advanced
-        only by the step that serves a connection, never by a liveness
-        query."""
+        """Dispatch order also handles the fallback when all probes fail."""
         # max_num_seqs is one cloud DP's seat count (the handshake rejects a
         # mismatch), so the edge serves that many per connection and this
         # product is the concurrency the deployment actually offers.
@@ -313,6 +334,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         self, request: Request, hits: dict[LwdConnectionId, int]
     ) -> LwdConnectionId:
         """Select a probe winner without pinning or charging an account."""
+        target, _ = self.lwd_plan_probe_activation(request, hits)
+        return target
+
+    def lwd_plan_probe_activation(
+        self, request: Request, hits: dict[LwdConnectionId, int]
+    ) -> tuple[LwdConnectionId, bool]:
+        """Return the target and whether its activation consumes a tie turn."""
         edge_id = self._lwd_edge_id_of(request)
         candidates = {
             connection_id: self._lwd_accounts[connection_id]
@@ -326,6 +354,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 for connection_id, account in candidates.items()
                 if hits.get(connection_id) == best_hit
             }
+            if len(candidates) > 1:
+                order = _lwd_route_order(
+                    self._lwd_connections,
+                    edge_id,
+                    self._lwd_last_tied_probe.get(edge_id),
+                )
+                return next(cid for cid in order if cid in candidates), True
         if not candidates:
             raise RuntimeError(f"[LWD] no probe target for edge_id={edge_id}")
         best = min(
@@ -339,7 +374,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 % len(self._lwd_connections),
             ),
         )
-        return best.connection_id
+        return best.connection_id, False
+
+    def lwd_record_probe_tie(self, target: LwdConnectionId) -> None:
+        """Record a submitted activation on its logical edge."""
+        self._lwd_last_tied_probe[target.edge_id] = target
 
     def _lwd_route_request(
         self,
@@ -396,6 +435,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             )
         if preferred is not None and preferred in candidates:
             best = candidates[preferred]
+        elif preferred is None and self._lwd_last_routed is not None:
+            # Several requests can arrive before the first EMBED dispatch.
+            order = _lwd_route_order(
+                self._lwd_connections, edge_id, self._lwd_last_routed.get(edge_id)
+            )
+            best = next(candidates[cid] for cid in order if cid in candidates)
+            self._lwd_last_routed[edge_id] = best.connection_id
         elif len(candidates) == 1:
             best = next(iter(candidates.values()))
         else:
