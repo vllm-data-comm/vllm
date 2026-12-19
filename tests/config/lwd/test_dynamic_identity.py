@@ -118,6 +118,7 @@ def _scheduler_request_identity(config: LwdConfig) -> int | str:
         "lwd_rotate_targets": health.lwd_rotate_targets,
         "lwd_instance_identity": adapter.lwd_instance_identity,
         "lwd_logger": NS(info=lambda *args: None),
+        "lwd_file_logger": NS(info=lambda *args: None),
         "lwd_select_model_family": lambda config: object(),
     }
     exec(compile(module, str(path), "exec"), scope)

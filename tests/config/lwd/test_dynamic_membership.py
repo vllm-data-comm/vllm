@@ -953,6 +953,15 @@ def test_cloud_revoke_cannot_race_a_validated_hello_back_into_registration() -> 
                 "error": lambda *args: None,
             },
         )(),
+        "lwd_file_logger": type(
+            "Logger",
+            (),
+            {
+                "info": lambda *args: None,
+                "warning": lambda *args: None,
+                "error": lambda *args: None,
+            },
+        )(),
     }
     exec(compile(module, "<cloud-control-plane>", "exec"), scope)
     spec = type(
