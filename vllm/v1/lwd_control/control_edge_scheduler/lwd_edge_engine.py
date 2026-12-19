@@ -88,6 +88,10 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     lwd_encode_reasoning_parser_kwargs,
     lwd_encode_structured_outputs,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_mm_identity import (
+    compute_processor_fingerprint,
+    mm_abi_header_value,
+)
 from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_discovery import (
     LwdEdgeDiscoveryService,
 )
@@ -157,6 +161,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     lwd_role = "edge"
     scheduler: LwdEdgeScheduler
 
+    def _lwd_prepare(self, vllm_config: Any) -> None:
+        # Hash the MM identity pre-worker, like the cloud front-end does:
+        # Ascend model construction normalizes hf_config in place.
+        self._lwd_processor_fingerprint: bytes | None = None
+        coordination = vllm_config.lwd_config.coordination
+        if coordination is None or not coordination.enabled:
+            return
+        fingerprint = compute_processor_fingerprint(vllm_config.model_config)
+        lwd_logger.info(
+            "[mm-abi] role=edge instance_id=%s fingerprint=%s",
+            vllm_config.lwd_config.instance_id,
+            mm_abi_header_value(fingerprint),
+        )
+        self._lwd_processor_fingerprint = fingerprint
+
     def _lwd_assemble(self) -> None:
         # Runtime-added connections (elastic scale-out), keyed by
         # (cloud_id, dp_idx): the engine thread puts, the control-plane IO
@@ -190,6 +209,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_probe_manager = manager_cls(
             self.vllm_config,
             lambda: self.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, None)),
+            processor_fingerprint=self._lwd_processor_fingerprint,
         )
         self._lwd_probe_chains: dict[str, list[bytes]] = {}
         self._lwd_rejection_reasons: dict[str, tuple[int, str]] = {}
