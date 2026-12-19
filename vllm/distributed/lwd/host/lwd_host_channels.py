@@ -811,7 +811,9 @@ def lwd_remove_runtime_connection(connection: LwdConnectionId) -> bool:
             io.shutdown(timeout=2.0)
         except Exception as exc:
             failures.append((key, exc))
-            logger.warning("[LWD] failed to shut down the UCX IO for %s: %r", key, exc)
+            lwd_logger.warning(
+                "[LWD] failed to shut down the UCX IO for %s: %r", key, exc
+            )
         else:
             if _UCX_IOS.get(key) is io:
                 _UCX_IOS.pop(key, None)
@@ -825,7 +827,7 @@ def lwd_remove_runtime_connection(connection: LwdConnectionId) -> bool:
     if plan is not None:
         pair_mb = BLOCKS_PER_CHANNEL * (plan.up_block_mb + plan.down_block_mb)
         _ALLOCATED_MB = max(0, _ALLOCATED_MB - pair_mb)
-    logger.info("[LWD] runtime connection removed: %s", connection)
+    lwd_logger.info("[LWD] runtime connection removed: %s", connection)
     return True
 
 

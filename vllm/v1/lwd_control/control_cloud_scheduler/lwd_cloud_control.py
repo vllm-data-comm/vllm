@@ -369,14 +369,16 @@ class LwdCloudControlBridge:
             or not 0 <= dp_idx < len(self._command_queues)
             or request is None
         ):
-            logger.error("[LWD][ctrl] invalid membership event: %r", event)
+            lwd_logger.error("[LWD][ctrl] invalid membership event: %r", event)
             return
         try:
             if self._membership_reporter is None:
                 raise RuntimeError("membership reporter is not configured")
             self._membership_reporter.submit(kind, request, dp_idx)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("[LWD][ctrl] membership report submission failed: %s", exc)
+            lwd_logger.warning(
+                "[LWD][ctrl] membership report submission failed: %s", exc
+            )
             self._command_queues[dp_idx].put(
                 {
                     "type": "membership_report_result",

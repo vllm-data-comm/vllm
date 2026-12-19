@@ -1784,7 +1784,7 @@ class LwdUcxListener:
         )
         _sock.c_bind(self._fd, host, self.port)
         _sock.c_listen(self._fd, 16)
-        logger.info(
+        lwd_logger.info(
             "[LWD] data-plane listener bound addr=%s port=%d reason=dp-startup",
             self._host,
             self.port,
@@ -1901,7 +1901,7 @@ class LwdUcxListener:
     def close(self) -> None:
         self._stopped = True
         if self._fd is not None:
-            logger.info(
+            lwd_logger.info(
                 "[LWD] data-plane listener unbind addr=%s port=%d "
                 "reason=host-channels-shutdown",
                 self._host,
