@@ -1211,6 +1211,34 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             len(request_ids),
         )
         if request_ids:
+            # A dead link must finish its requests with an explicit
+            # "cloud unavailable" error, not a bare ABORT: within the
+            # liveness window the link looked serviceable, so the request
+            # was admitted, and a silent abort would surface to the client
+            # as a successful-but-empty completion. Record the reason so the
+            # abort path replays it as an ERROR (same channel as the
+            # admission-gate rejection). The underlying transport exception
+            # stays on __cause__ and is folded into the reason for a specific
+            # diagnosis (timeout, link reset, peer gone, ...).
+            cause = failure.__cause__
+            if cause is None:
+                reason = (
+                    "cloud unavailable (data-plane transfer failed on "
+                    f"{failure.connection})"
+                )
+            else:
+                detail = str(cause).strip() or type(cause).__name__
+                reason = f"cloud unavailable (data-plane transfer failed: {detail})"
+            for request_id in request_ids:
+                if request_id in self._lwd_rejection_reasons:
+                    continue
+                request = self.scheduler.requests.get(request_id)
+                if request is not None:
+                    self._lwd_rejection_reasons[request_id] = (
+                        request.client_index,
+                        reason,
+                        "cloud_unavailable",
+                    )
             self.abort_requests(request_ids)
         # Empty outputs: the batch produced nothing, but the engine keeps
         # stepping. Matches the step_with_batch_queue return contract.
