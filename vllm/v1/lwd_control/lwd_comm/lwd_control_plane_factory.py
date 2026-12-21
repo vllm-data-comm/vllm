@@ -16,6 +16,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_control_plane import (
     LwdEdgeControlPlane,
     LwdEdgeControlPlaneSpec,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
 from vllm.v1.lwd_control.lwd_comm.lwd_link_protocol import LwdRunnerKind
 
 # The topology address may be unreachable from inside the host (NAT,
@@ -144,7 +145,7 @@ def _lwd_edge_spec(
     cloud_dp_sizes = {cloud.id: len(cloud.dp) for cloud in lwd_config.topology.clouds}
     return LwdEdgeControlPlaneSpec(
         instance_id=(
-            lwd_config.instance.name
+            lwd_instance_identity(lwd_config, lwd_config.instance_id)
             if lwd_config.topology.dynamic_membership
             else lwd_config.instance_id
         ),

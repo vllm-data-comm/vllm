@@ -18,7 +18,11 @@ import pybase64 as base64
 import pytest
 from lwd_config_under_test import LwdConfig, LwdConnectionId, LwdTopology
 from sample_topologies import edge_share_attach_payload
-from test_dynamic_membership import load_link_modules, local_payload
+from test_dynamic_membership import (
+    edge_share_edge_payload,
+    load_link_modules,
+    local_payload,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -42,6 +46,15 @@ def test_dynamic_scheduler_identity_is_the_local_name_not_synthetic_zero() -> No
     config = LwdConfig.from_topology("node.yaml", "edge", 0, topology)
 
     assert adapter.lwd_instance_identity(config, 0) == "edge-a"
+
+
+def test_dynamic_edge_share_identity_is_derived_from_client_index() -> None:
+    _, _, adapter = load_link_modules()
+    topology = LwdTopology.from_dict(edge_share_edge_payload((0, 2)))
+    config = LwdConfig.from_topology("node.yaml", "edge", 2, topology)
+
+    assert adapter.lwd_instance_identity(config, 0) == "instance_0"
+    assert adapter.lwd_instance_identity(config, 2) == "instance_2"
 
 
 class _SchedulerBase:
@@ -117,6 +130,7 @@ def _scheduler_request_identity(config: LwdConfig) -> int | str:
         "deque": deque,
         "lwd_rotate_targets": health.lwd_rotate_targets,
         "lwd_instance_identity": adapter.lwd_instance_identity,
+        "lwd_file_logger": NS(info=lambda *args: None),
         "lwd_logger": NS(info=lambda *args: None),
         "lwd_select_model_family": lambda config: object(),
     }
@@ -131,15 +145,18 @@ def _scheduler_request_identity(config: LwdConfig) -> int | str:
     return scheduler._lwd_edge_id_of(NS(client_index=7))
 
 
-@pytest.mark.parametrize("scene", ["lwd_cluster", "edge_share"])
-def test_dynamic_edge_scheduler_uses_its_name_for_every_supported_scene(
-    scene: str,
-) -> None:
+def test_dynamic_cluster_edge_scheduler_uses_its_name() -> None:
     raw = local_payload("edge")
-    raw["deployment"]["scene"] = scene
     config = LwdConfig.from_topology("node.yaml", "edge", 0, LwdTopology.from_dict(raw))
 
     assert _scheduler_request_identity(config) == "edge-a"
+
+
+def test_dynamic_edge_share_scheduler_maps_client_index_to_derived_name() -> None:
+    topology = LwdTopology.from_dict(edge_share_edge_payload((0, 2)))
+    config = LwdConfig.from_topology("node.yaml", "edge", 0, topology)
+
+    assert _scheduler_request_identity(config) == "instance_7"
 
 
 def test_static_edge_share_scheduler_keeps_client_index_routing() -> None:

@@ -105,6 +105,46 @@ def test_engine_adapter_requires_exactly_one_endpoint_worker() -> None:
     runtime.open_host(connection)
 
 
+def test_engine_adapter_accepts_each_plan_edge_identity() -> None:
+    engine = _engine()
+
+    def connection(command: Any) -> Any:
+        assert command.key is not None
+        return SimpleNamespace(
+            connection_id=LwdConnectionId(
+                command.key.edge_name,
+                command.key.cloud_name,
+                command.key.dp_idx,
+            )
+        )
+
+    runtime = lwd_edge_runtime.LwdEdgeRuntimeAdapter(
+        engine,
+        edge_names=("instance_0", "instance_2"),
+        connection_factory=connection,
+    )
+    for edge_name, cloud_name in (("instance_0", "cloud-0"), ("instance_2", "cloud-2")):
+        desc = descriptor(cloud_name)
+        command = lwd_edge_runtime.LwdEdgeCommand(
+            "connect",
+            desc,
+            prepare(desc, edge_name=edge_name),
+            desc.connection_keys(edge_name)[0],
+        )
+        connection = runtime.build_connection(command)
+        assert connection.connection_id.edge_id == edge_name
+
+    desc = descriptor("cloud-3")
+    unknown = lwd_edge_runtime.LwdEdgeCommand(
+        "connect",
+        desc,
+        prepare(desc, edge_name="instance_3"),
+        desc.connection_keys("instance_3")[0],
+    )
+    with pytest.raises(ValueError, match="another edge"):
+        runtime.build_connection(unknown)
+
+
 def test_route_waits_for_params_and_matching_prefix_capability() -> None:
     engine = _engine()
     runtime = lwd_edge_runtime.LwdEdgeRuntimeAdapter(

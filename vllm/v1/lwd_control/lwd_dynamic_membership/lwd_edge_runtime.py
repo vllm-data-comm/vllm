@@ -7,10 +7,10 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .lwd_discovery import (
     LwdCloudScanner,
@@ -31,6 +31,10 @@ if TYPE_CHECKING:
     from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_engine import (
         LwdEdgeEngineCore,
     )
+
+
+class LwdEdgeDynamicService(Protocol):
+    def stop(self) -> None: ...
 
 
 def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
@@ -81,6 +85,7 @@ class LwdEdgeRuntimeAdapter:
         self,
         engine: LwdEdgeEngineCore,
         *,
+        edge_names: Collection[str] | None = None,
         connection_factory: Callable[[LwdEdgeCommand], LwdDPConnection] = (
             _lwd_make_connection
         ),
@@ -89,16 +94,30 @@ class LwdEdgeRuntimeAdapter:
         self._engine = engine
         self._connection_factory = connection_factory
         self._zmq_path = zmq_path
+        if edge_names is None:
+            name = engine.lwd_config.instance.name
+            if name is None:
+                raise ValueError(
+                    "[LWD] dynamic edge runtime requires explicit edge_names"
+                )
+            edge_names = (name,)
+        self._edge_names = set(edge_names)
 
     @property
     def edge_name(self) -> str:
-        name = self._engine.lwd_config.instance.name
-        assert name is not None
-        return name
+        if len(self._edge_names) != 1:
+            raise ValueError("[LWD] dynamic edge runtime serves multiple logical edges")
+        return next(iter(self._edge_names))
+
+    def register_edge_name(self, name: str) -> None:
+        self._edge_names.add(name)
+
+    def unregister_edge_name(self, name: str) -> None:
+        self._edge_names.discard(name)
 
     def build_connection(self, command: LwdEdgeCommand) -> LwdDPConnection:
         key = command.key
-        if key is None or key.edge_name != self.edge_name:
+        if key is None or key.edge_name not in self._edge_names:
             raise ValueError("[LWD] dynamic connection belongs to another edge")
         runtime_key = (key.cloud_name, key.dp_idx)
         existing = self._engine._lwd_runtime_connections.get(runtime_key)
@@ -266,7 +285,11 @@ class LwdEdgeRuntimeAdapter:
 
 def lwd_start_edge_discovery(
     engine: LwdEdgeEngineCore,
-) -> tuple[LwdEdgeRuntimeConnector, LwdEdgeDiscoveryService]:
+) -> tuple[LwdEdgeRuntimeConnector, LwdEdgeDynamicService]:
+    if engine.lwd_config.topology.is_dynamic_edge_share_plan:
+        from .lwd_edge_share_runtime import lwd_start_edge_share_plan
+
+        return lwd_start_edge_share_plan(engine)
     command_timeout_s = min(
         60.0, engine.lwd_config.topology.control_plane.handshake_timeout_s
     )

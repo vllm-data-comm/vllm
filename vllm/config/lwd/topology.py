@@ -30,6 +30,7 @@ LwdCount = Annotated[int, Field(strict=True, ge=1)]
 LwdPort = Annotated[int, Field(strict=True, ge=1, le=65535)]
 LwdString = Annotated[StrictStr, Field(pattern=r"\S")]
 LwdPositiveSeconds = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+LwdName = Annotated[StrictStr, Field(pattern=r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z")]
 
 
 def _canonical_json(payload: dict[str, Any]) -> bytes:
@@ -443,8 +444,8 @@ class LwdApi:
 
     Exactly one field may be set: ``rpc_port`` on the engine primary that
     accepts non-primary frontends, ``attach`` on the instance whose frontend
-    registers with it. Omitting the whole block makes this instance run its
-    own independent engine.
+    registers with it. Omitting the whole block declares no frontend attach;
+    in ``edge_share`` the logical edge is still served by the shared engine.
     """
 
     rpc_port: LwdString | None = None
@@ -456,16 +457,14 @@ class LwdInstance:
     id: LwdId
     dp: Annotated[tuple[LwdDP, ...], Field(min_length=1)]
     coordination: LwdCoordination | None = None
-    name: (
-        Annotated[StrictStr, Field(pattern=r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z")]
-        | None
-    ) = None
+    name: LwdName | None = None
     api: LwdApi | None = None
     """Frontend attach endpoints of this instance. ``rpc_port`` makes this
     instance the engine primary that accepts the frontends of the instances
     whose ``attach`` equals that endpoint; ``attach`` sends this instance's
     frontend to that primary instead of launching a second engine. Omitted =
-    no attachment, i.e. an independent engine."""
+    no attachment declared (non-``edge_share`` scenes run an independent
+    engine)."""
     prefill_context_parallel_size: LwdCount = 1
     """Prefill context parallel size of a cloud instance. Each of its DPs
     lists ``tensor parallel size x prefill_context_parallel_size`` ranks,
@@ -487,6 +486,50 @@ class LwdInstance:
 class LwdLink:
     edge: LwdId
     cloud: LwdId
+
+
+@dataclass(frozen=True, config=ConfigDict(extra="forbid"))
+class LwdEdgeShareLink:
+    """One planned logical edge -> discovered cloud-name pairing."""
+
+    edge: LwdId
+    cloud: LwdName
+
+
+@dataclass(frozen=True)
+class LwdEdgeSharePlan:
+    """The edge-side dynamic ``edge_share`` plan, validated as a strict
+    one-to-one mapping between logical edge ids and cloud names."""
+
+    edges: tuple[LwdInstance, ...]
+    links: tuple[LwdEdgeShareLink, ...]
+
+    @property
+    def edge_ids(self) -> tuple[int, ...]:
+        return tuple(edge.id for edge in self.edges)
+
+    def edge(self, edge_id: int) -> LwdInstance:
+        for edge in self.edges:
+            if edge.id == edge_id:
+                return edge
+        raise ValueError(f"[LWD] Instance not found: role=edge, instance_id={edge_id}")
+
+    def cloud_for(self, edge_id: int) -> str:
+        for link in self.links:
+            if link.edge == edge_id:
+                return link.cloud
+        raise ValueError(f"[LWD] No planned cloud for edge instance_id={edge_id}")
+
+
+@dataclass(frozen=True)
+class LwdEdgeSharePlanUpdate:
+    """Validated diff between two live dynamic ``edge_share`` plans."""
+
+    added_edges: tuple[LwdInstance, ...]
+    removed_edges: tuple[LwdInstance, ...]
+    added_links: tuple[LwdEdgeShareLink, ...]
+    removed_links: tuple[LwdEdgeShareLink, ...]
+    new_plan: LwdEdgeSharePlan
 
 
 @dataclass(frozen=True, order=True)
@@ -566,7 +609,7 @@ class LwdTopology:
     coordination: LwdCoordination | None = None
     discovery: LwdDiscovery | None = None
     gateway: LwdGateway = Field(default_factory=LwdGateway)
-    instance_links: tuple[LwdLink, ...] | None = None
+    instance_links: tuple[LwdLink | LwdEdgeShareLink, ...] | None = None
     qos: LwdQoS | None = None
     control_plane: LwdControlPlaneConfig = Field(default_factory=LwdControlPlaneConfig)
     observability: LwdObservabilityConfig = Field(
@@ -586,11 +629,40 @@ class LwdTopology:
 
     @classmethod
     def from_dict(cls, raw: Any) -> "LwdTopology":
-        if (
+        dynamic = (
             isinstance(raw, dict)
             and isinstance(raw.get("deployment"), dict)
             and raw["deployment"].get("dynamic_membership") is True
-        ):
+        )
+        dynamic_scene = raw["deployment"].get("scene") if dynamic else None
+        if dynamic and dynamic_scene == "edge_share":
+            if "clouds" in raw:
+                raise ValueError(
+                    "[LWD] dynamic edge_share must not contain clouds inventory"
+                )
+            plan_fields = {"edges", "instance_links", "discovery"}
+            cloud_fields = {"name", "dp", "coordination"}
+            has_plan = any(field in raw for field in plan_fields)
+            has_cloud = any(field in raw for field in cloud_fields)
+            if has_plan and has_cloud:
+                raise ValueError(
+                    "[LWD] dynamic edge_share cannot mix edge plan fields "
+                    "(edges/instance_links/discovery) with cloud fields "
+                    "(name/dp/coordination)"
+                )
+            if has_plan:
+                # Edge share edge plan: links are explicit; never derive the
+                # static full-mesh inventory.
+                pass
+            elif has_cloud:
+                raw = raw | {"edges": [], "clouds": [], "instance_links": []}
+            else:
+                raise ValueError(
+                    "[LWD] dynamic edge_share requires edge plan fields "
+                    "(edges/instance_links/discovery) or cloud fields "
+                    "(name/dp/coordination)"
+                )
+        elif dynamic:
             inventory = {"edges", "clouds", "instance_links"}.intersection(raw)
             if inventory:
                 raise ValueError(
@@ -599,7 +671,7 @@ class LwdTopology:
                 )
             raw = raw | {"edges": [], "clouds": [], "instance_links": []}
         topology = TypeAdapter(cls).validate_python(raw)
-        if topology.instance_links is None:
+        if topology.instance_links is None and not topology.dynamic_membership:
             object.__setattr__(
                 topology,
                 "instance_links",
@@ -650,12 +722,46 @@ class LwdTopology:
     def dynamic_membership(self) -> bool:
         return self.deployment.dynamic_membership
 
+    @property
+    def is_dynamic_edge_share(self) -> bool:
+        return self.dynamic_membership and self.deployment.scene == "edge_share"
+
+    @property
+    def is_dynamic_edge_share_plan(self) -> bool:
+        return self.is_dynamic_edge_share and bool(self.edges)
+
+    @property
+    def is_dynamic_edge_share_cloud(self) -> bool:
+        return self.is_dynamic_edge_share and not self.edges
+
+    @property
+    def edge_share_plan(self) -> LwdEdgeSharePlan | None:
+        """The dynamic edge plan, or None for static/local layouts."""
+        if not self.is_dynamic_edge_share_plan:
+            return None
+        if self.instance_links is None:
+            raise ValueError("[LWD] dynamic edge_share plan requires instance_links")
+        links: list[LwdEdgeShareLink] = []
+        for link in self.instance_links:
+            if not isinstance(link, LwdEdgeShareLink):
+                raise ValueError(
+                    "[LWD] dynamic edge_share plan instance_links must use "
+                    "cloud names, not numeric cloud ids"
+                )
+            links.append(link)
+        links.sort(key=lambda link: link.edge)
+        return LwdEdgeSharePlan(edges=self.edges, links=tuple(links))
+
     def local_instance(self, role: str) -> LwdInstance:
         if role not in ("edge", "cloud"):
             raise ValueError("[LWD] role must be 'edge' or 'cloud'")
         if not self.dynamic_membership:
             return self.instance(role, 0)
-        assert self.name is not None and self.dp is not None
+        if self.name is None or self.dp is None:
+            raise ValueError(
+                "[LWD] dynamic edge_share edge plans have no single local "
+                "instance; select one with instance_id"
+            )
         return LwdInstance(
             id=0, dp=self.dp, coordination=self.coordination, name=self.name
         )
@@ -663,7 +769,10 @@ class LwdTopology:
     @property
     def allows_sparse_instance_ids(self) -> bool:
         """Whether instance IDs are role-unique identities rather than indices."""
-        return self.deployment.scene == "lwd_cluster" and self.is_host_comm
+        return self.is_host_comm and (
+            self.deployment.scene == "lwd_cluster"
+            or (self.deployment.scene == "edge_share" and self.dynamic_membership)
+        )
 
     def rpc_port_owner(self, endpoint: str) -> int | None:
         """Edge instance that declares `endpoint` as its `api.rpc_port`."""
@@ -675,10 +784,9 @@ class LwdTopology:
     def engine_primary(self, role: str, identity: int) -> int:
         """Instance that hosts the engine serving this one.
 
-        A shared edge engine exists only in static ``edge_share``: every logical edge
-        is a frontend of the one engine whose primary is edge 0. Dynamic
-        edge_share and every other scene use independent engines; static
-        ``api`` blocks name frontend endpoints without changing engine ownership.
+        A shared edge engine exists in both static and plan-driven dynamic
+        ``edge_share``: every logical edge is a frontend of the one engine
+        whose primary is edge 0. ``lwd_cluster`` keeps independent engines.
         """
         if role == "edge" and self.deployment.scene == "edge_share":
             return 0
@@ -725,10 +833,98 @@ class LwdTopology:
                     "[LWD] Instance IDs must be unique and contiguous from 0"
                 )
 
+    def _validate_dynamic_edge_share_plan(self) -> None:
+        """Validate the edge-side dynamic ``edge_share`` plan layout.
+
+        The cloud YAMLs are independent and are not visible here: this validates
+        the edge inventory, its strict one-to-one cloud-name mapping, the
+        dynamic Host constraints, API attachment and edge-side gateway rules.
+        """
+        if self.deployment.edges_num or self.deployment.clouds_num:
+            raise ValueError("[LWD] dynamic deployment instance counts must be omitted")
+        if any(value is not None for value in (self.name, self.dp, self.coordination)):
+            raise ValueError(
+                "[LWD] dynamic edge_share plans must not configure top-level "
+                "name/dp/coordination"
+            )
+        if self.clouds:
+            raise ValueError("[LWD] dynamic edge_share plans must not contain clouds")
+        if self.discovery is None:
+            raise ValueError("[LWD] dynamic edge_share plans require discovery")
+        if self.instance_links is None:
+            raise ValueError(
+                "[LWD] dynamic edge_share plans require explicit instance_links"
+            )
+        if len(self.edges) < 1:
+            raise ValueError("[LWD] dynamic edge_share plans require at least edge 0")
+        edge_ids = [edge.id for edge in self.edges]
+        if len(set(edge_ids)) != len(edge_ids):
+            raise ValueError("[LWD] dynamic edge_share edge ids must be unique")
+        if 0 not in edge_ids:
+            raise ValueError("[LWD] dynamic edge_share requires edge 0 primary")
+        if any(edge_id >= LWD_API_MAX_FRONTENDS for edge_id in edge_ids):
+            raise ValueError(
+                "[LWD] dynamic edge_share edge ids must be below "
+                f"LWD_API_MAX_FRONTENDS={LWD_API_MAX_FRONTENDS}"
+            )
+        links = self.instance_links
+        if any(not isinstance(link, LwdEdgeShareLink) for link in links):
+            raise ValueError(
+                "[LWD] dynamic edge_share instance_links must reference cloud "
+                "names, not numeric cloud ids"
+            )
+        if len(links) != len(edge_ids):
+            raise ValueError(
+                "[LWD] dynamic edge_share requires one instance_link per edge"
+            )
+        link_edges = [link.edge for link in links]
+        link_clouds = [link.cloud for link in links]
+        if len(set(link_edges)) != len(link_edges) or set(link_edges) != set(edge_ids):
+            raise ValueError(
+                "[LWD] dynamic edge_share instance_links must cover every edge "
+                "exactly once"
+            )
+        if len(set(link_clouds)) != len(link_clouds):
+            raise ValueError(
+                "[LWD] dynamic edge_share instance_links must be one-to-one"
+            )
+        if self.deployment.hccl_world_size is not None:
+            raise ValueError("[LWD] dynamic edge_share host plan has no ranks")
+        for edge in self.edges:
+            if edge.name is not None:
+                raise ValueError(
+                    "[LWD] dynamic edge_share edge instances use instance_id, not name"
+                )
+            if edge.prefill_context_parallel_size != 1:
+                raise ValueError(
+                    "[LWD] prefill_context_parallel_size applies to cloud "
+                    "instances only"
+                )
+            if len(edge.dp) != 1 or edge.dp[0].dp_idx != 0:
+                raise ValueError(
+                    "[LWD] dynamic edge_share edge instances must configure "
+                    "only local DP0"
+                )
+            for dp in edge.dp:
+                if dp.ranks:
+                    raise ValueError("[LWD] dynamic edge_share host plan has no ranks")
+                if any(
+                    port is not None
+                    for port in (dp.ctrl_port, dp.data_port, dp.coord_port)
+                ):
+                    raise ValueError(
+                        "[LWD] dynamic edge_share edge DPs must not listen"
+                    )
+        self._validate_api()
+        self._validate_gateway()
+
     def validate_layout(self) -> None:
         """Validate instance links and placement without initializing communication."""
         if self.dynamic_membership:
-            self._validate_dynamic_layout()
+            if self.deployment.scene == "edge_share" and self.edges:
+                self._validate_dynamic_edge_share_plan()
+            else:
+                self._validate_dynamic_layout()
             return
         if any(
             value is not None
@@ -776,6 +972,10 @@ class LwdTopology:
         self._validate_gloo_fixport()
 
     def _validate_dynamic_layout(self) -> None:
+        if self.edges or self.clouds or self.instance_links:
+            raise ValueError(
+                "[LWD] dynamic local deployment must not contain instance inventory"
+            )
         if self.deployment.edges_num or self.deployment.clouds_num:
             raise ValueError("[LWD] dynamic deployment instance counts must be omitted")
         if self.name is None or self.dp is None:
@@ -1072,13 +1272,13 @@ class LwdTopology:
                 )
 
     def _validate_api(self) -> None:
-        """Validate static frontend attach endpoints declared in ``edges[].api``.
+        """Validate frontend attach endpoints declared in ``edges[].api``.
 
-        A shared edge engine exists only in static ``edge_share``, so ``rpc_port``
-        and ``attach`` are rejected outright in every other scene on both
-        data planes. Within ``edge_share`` the block is edge-only, has exactly
-        one field, one owner per endpoint, and every ``attach`` must resolve
-        to a declared ``rpc_port``.
+        A shared edge engine exists only in ``edge_share`` (static and plan
+        driven), so ``rpc_port`` and ``attach`` are rejected outright in every
+        other scene on both data planes. Within ``edge_share`` the block is
+        edge-only, has exactly one field, one owner per endpoint, and every
+        ``attach`` must resolve to a declared ``rpc_port``.
         """
         if any(cloud.api is not None for cloud in self.clouds):
             raise ValueError("[LWD] api applies to edge instances only")
@@ -1187,6 +1387,10 @@ class LwdTopology:
 
     def connections(self, role: str, instance_id: int) -> tuple[LwdDPConnection, ...]:
         """Describe every DP connection for an instance without opening sockets."""
+        if self.is_dynamic_edge_share_plan:
+            raise ValueError(
+                "[LWD] dynamic edge_share plan connections are built at runtime"
+            )
         assert self.instance_links is not None
         self.instance(role, instance_id)
         result = []
@@ -1210,6 +1414,15 @@ class LwdTopology:
         if role not in ("edge", "cloud"):
             raise ValueError("[LWD] role must be 'edge' or 'cloud'")
         if self.dynamic_membership:
+            if self.is_dynamic_edge_share_plan:
+                if role != "edge":
+                    raise ValueError(
+                        "[LWD] dynamic edge_share cloud configuration is a "
+                        "separate local cloud YAML"
+                    )
+                plan = self.edge_share_plan
+                assert plan is not None
+                return plan.edge(instance_id)
             if instance_id != 0:
                 raise ValueError(
                     f"[LWD] Instance not found: role={role}, instance_id={instance_id}"
@@ -1475,3 +1688,104 @@ def diff_topology(
             conn for conn in edge_conns if conn.connection_id.cloud_id == link.cloud
         )
     return LwdTopologyIncrement(new_edge_ids, new_cloud_ids, tuple(connections), new)
+
+
+def validate_edge_share_plan_update(
+    old: LwdTopology,
+    new: LwdTopology,
+    *,
+    next_edge_id: int | None = None,
+) -> LwdEdgeSharePlanUpdate:
+    """Validate a runtime update of the dynamic edge_share edge plan.
+
+    Unlike :func:`diff_topology` (the static elastic scale-out contract), the
+    dynamic plan may remove whole non-primary pairs after their runtime links
+    are released. Additions remain tail-only; existing entries stay
+    byte-identical; removing or editing edge 0 is forbidden. When
+    ``next_edge_id`` is supplied it is the running process's next unused id
+    (which can exceed the current maximum after a highest-id deletion).
+    """
+    if not (old.is_dynamic_edge_share_plan and new.is_dynamic_edge_share_plan):
+        raise ValueError(
+            "[LWD] edge_share plan update requires two dynamic edge_share plans"
+        )
+    old_global = asdict(old)
+    new_global = asdict(new)
+    for payload in (old_global, new_global):
+        for key in (
+            "edges",
+            "clouds",
+            "instance_links",
+            "digest",
+            "frontend_digest",
+        ):
+            payload.pop(key, None)
+    if _canonical_json(old_global) != _canonical_json(new_global):
+        raise ValueError(
+            "[LWD] edge_share plan update must not change global configuration"
+        )
+    old_plan = old.edge_share_plan
+    new_plan = new.edge_share_plan
+    assert old_plan is not None and new_plan is not None
+    old_by_id = {edge.id: edge for edge in old_plan.edges}
+    new_by_id = {edge.id: edge for edge in new_plan.edges}
+    removed_ids = tuple(sorted(set(old_by_id) - set(new_by_id)))
+    added_ids = tuple(sorted(set(new_by_id) - set(old_by_id)))
+    if 0 in removed_ids:
+        raise ValueError("[LWD] edge_share plan update cannot remove edge 0")
+    max_old = max(old_by_id)
+    if next_edge_id is not None and next_edge_id <= max_old:
+        raise ValueError(
+            "[LWD] edge_share plan frontier must exceed the current maximum "
+            f"edge id {max_old}"
+        )
+    first_added = max_old + 1 if next_edge_id is None else next_edge_id
+    expected_added = tuple(range(first_added, first_added + len(added_ids)))
+    if added_ids != expected_added:
+        if next_edge_id is not None and first_added != max_old + 1:
+            raise ValueError(
+                "[LWD] edge_share plan additions must start at the next "
+                f"unused edge id {first_added}; edge ids are never reused"
+            )
+        raise ValueError(
+            "[LWD] edge_share plan additions must be contiguous at the tail "
+            f"after edge {max_old}"
+        )
+    if any(edge_id >= LWD_API_MAX_FRONTENDS for edge_id in added_ids):
+        raise ValueError(
+            "[LWD] edge_share plan addition exceeds "
+            f"LWD_API_MAX_FRONTENDS={LWD_API_MAX_FRONTENDS}"
+        )
+    for edge_id in sorted(set(old_by_id) & set(new_by_id)):
+        if old_by_id[edge_id] != new_by_id[edge_id]:
+            raise ValueError(
+                "[LWD] edge_share plan update cannot modify existing edge "
+                f"instance_id={edge_id}"
+            )
+    old_cloud = {link.edge: link.cloud for link in old_plan.links}
+    new_cloud = {link.edge: link.cloud for link in new_plan.links}
+    for edge_id in sorted(set(old_by_id) & set(new_by_id)):
+        if old_cloud[edge_id] != new_cloud[edge_id]:
+            raise ValueError(
+                "[LWD] edge_share plan update cannot re-pair existing edge "
+                f"instance_id={edge_id}"
+            )
+    added_links = tuple(
+        sorted(
+            (link for link in new_plan.links if link.edge in added_ids),
+            key=lambda link: link.edge,
+        )
+    )
+    removed_links = tuple(
+        sorted(
+            (link for link in old_plan.links if link.edge in removed_ids),
+            key=lambda link: link.edge,
+        )
+    )
+    return LwdEdgeSharePlanUpdate(
+        added_edges=tuple(new_by_id[edge_id] for edge_id in added_ids),
+        removed_edges=tuple(old_by_id[edge_id] for edge_id in removed_ids),
+        added_links=added_links,
+        removed_links=removed_links,
+        new_plan=new_plan,
+    )

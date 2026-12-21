@@ -24,6 +24,11 @@
   runtime. No separate database, no registration protocol.
 * **v1 does not cover shrink**: scale-in keeps its existing semantics
   (kill + heartbeat silence + linked teardown + gate freeze).
+* **Dynamic membership is separate**: this increment contract covers the
+  static host layouts. Dynamic `edge_share` edge plans use the plan-driven
+  watcher and update rules in `lwd_dynamic_edge_share_plan.md`, including
+  whole-pair removal after a runtime liveness check; they do not use
+  `diff_topology`.
 
 ## 2. Trigger (decided 2026-11-18: mtime polling)
 

@@ -50,11 +50,19 @@ class LwdConfig:
         path, role = entry["path"], entry["role"]
         identity = entry.get("instance_id")
         topology = LwdTopology.from_file(path)
+        if topology.is_dynamic_edge_share_plan and role != "edge":
+            raise ValueError("[LWD] dynamic edge_share plans apply to role=edge only")
+        if topology.is_dynamic_edge_share_cloud and role != "cloud":
+            raise ValueError(
+                "[LWD] dynamic edge_share cloud layout applies to role=cloud only"
+            )
         if identity is None:
+            if topology.is_dynamic_edge_share_plan:
+                raise ValueError("[LWD] dynamic edge_share plans require instance_id")
             if not topology.dynamic_membership:
                 raise ValueError("[LWD] static configuration requires instance_id")
             identity = 0
-        elif topology.dynamic_membership:
+        elif topology.dynamic_membership and not topology.is_dynamic_edge_share_plan:
             raise ValueError("[LWD] dynamic configuration uses name, not instance_id")
         return cls.from_topology(path, role, identity, topology)
 
@@ -67,11 +75,24 @@ class LwdConfig:
         topology: LwdTopology,
     ) -> "LwdConfig":
         """Build an entry around an already parsed in-memory topology."""
-        instance = (
-            topology.local_instance(role)
-            if topology.dynamic_membership
-            else topology.instance(role, identity)
-        )
+        if topology.is_dynamic_edge_share_plan:
+            if role != "edge":
+                raise ValueError(
+                    "[LWD] dynamic edge_share plans apply to role=edge only"
+                )
+            plan = topology.edge_share_plan
+            assert plan is not None
+            instance = plan.edge(identity)
+        elif topology.is_dynamic_edge_share_cloud:
+            if role != "cloud":
+                raise ValueError(
+                    "[LWD] dynamic edge_share cloud layout applies to role=cloud only"
+                )
+            instance = topology.local_instance(role)
+        elif topology.dynamic_membership:
+            instance = topology.local_instance(role)
+        else:
+            instance = topology.instance(role, identity)
         coordination = None
         if instance.coordination is not None:
             coord_dict = asdict(instance.coordination)
@@ -89,15 +110,31 @@ class LwdConfig:
 
     @property
     def instance(self) -> LwdInstance:
+        if self.topology.is_dynamic_edge_share_plan:
+            if self.role != "edge":
+                raise ValueError(
+                    "[LWD] dynamic edge_share plans apply to role=edge only"
+                )
+            plan = self.topology.edge_share_plan
+            assert plan is not None
+            return plan.edge(self.instance_id)
+        if self.topology.is_dynamic_edge_share_cloud:
+            if self.role != "cloud":
+                raise ValueError(
+                    "[LWD] dynamic edge_share cloud layout applies to role=cloud only"
+                )
+            return self.topology.local_instance(self.role)
         if self.topology.dynamic_membership:
             return self.topology.local_instance(self.role)
         return self.topology.instance(self.role, self.instance_id)
 
     @property
     def connections(self) -> tuple[LwdDPConnection, ...]:
-        # A shared edge engine exists only in static edge_share: its primary is
-        # edge 0 and it owns every logical edge -> cloud connection. Dynamic
-        # edge_share and all other scenes use independent named edge engines.
+        # Static edge_share expands its plan into startup connections. Dynamic
+        # edge_share builds named runtime connections from discovery; there is
+        # no local cloud inventory from which to expand a static plan.
+        if self.topology.is_dynamic_edge_share_plan:
+            return ()
         return tuple(
             connection
             for identity in self.topology.engine_members(self.role, self.instance_id)

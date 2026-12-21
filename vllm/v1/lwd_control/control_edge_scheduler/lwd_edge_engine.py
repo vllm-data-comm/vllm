@@ -92,16 +92,17 @@ from vllm.v1.lwd_control.lwd_comm.lwd_mm_identity import (
     compute_processor_fingerprint,
     mm_abi_header_value,
 )
-from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_discovery import (
-    LwdEdgeDiscoveryService,
-)
 from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_edge_driver import (
     LwdEdgeCommand,
     LwdEdgeRuntimeConnector,
 )
 from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_edge_runtime import (
+    LwdEdgeDynamicService,
     LwdEdgeParamsReady,
     lwd_start_edge_discovery,
+)
+from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_edge_share_runtime import (
+    LwdEdgeSharePlanReloadTick,
 )
 from vllm.v1.lwd_control.lwd_exceptions import LwdTransferFailedError
 from vllm.v1.lwd_observability import lwd_observability
@@ -187,7 +188,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_serviceable_connections: set[tuple[int | str, int]] = set()
         self._lwd_draining_connections: set[tuple[int | str, int]] = set()
         self._lwd_dynamic_connector: LwdEdgeRuntimeConnector | None = None
-        self._lwd_dynamic_service: LwdEdgeDiscoveryService | None = None
+        self._lwd_dynamic_service: LwdEdgeDynamicService | None = None
         self._lwd_prefix_enabled = bool(
             self.vllm_config.cache_config.enable_prefix_caching
         )
@@ -859,6 +860,14 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _handle_client_request(
         self, request_type: EngineCoreRequestType, request: Any
     ) -> None:
+        if request_type == EngineCoreRequestType.WAKEUP and isinstance(
+            request, LwdEdgeSharePlanReloadTick
+        ):
+            service = self._lwd_dynamic_service
+            handle_reload = getattr(service, "handle_plan_reload", None)
+            if handle_reload is not None:
+                handle_reload()
+            return
         if request_type == EngineCoreRequestType.WAKEUP and isinstance(
             request, (LwdEdgeCommand, LwdEdgeParamsReady)
         ):

@@ -10,6 +10,7 @@ import importlib.util
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -93,6 +94,31 @@ def local_payload(role: str) -> dict[str, Any]:
     }
 
 
+def edge_share_edge_payload(edge_ids: tuple[int, ...] = (0, 1)) -> dict[str, Any]:
+    raw = local_payload("edge")
+    raw["deployment"]["scene"] = "edge_share"
+    dp = raw.pop("dp")
+    coordination = raw.pop("coordination")
+    raw.pop("name")
+    raw["edges"] = [
+        {
+            "id": edge_id,
+            "dp": deepcopy(dp),
+            "coordination": deepcopy(coordination),
+            "api": (
+                {"rpc_port": "10.10.0.31:8100"}
+                if edge_id == 0
+                else {"attach": "10.10.0.31:8100"}
+            ),
+        }
+        for edge_id in edge_ids
+    ]
+    raw["instance_links"] = [
+        {"edge": edge_id, "cloud": f"cloud-{edge_id}"} for edge_id in edge_ids
+    ]
+    return raw
+
+
 def test_dynamic_cloud_loads_without_instance_inventory() -> None:
     topology = LwdTopology.from_dict(local_payload("cloud"))
 
@@ -132,18 +158,29 @@ def test_dynamic_edge_discovers_cloud_instead_of_copying_dp_inventory() -> None:
     assert topology.discovery.remove_missing_after_s == 60.0
 
 
-@pytest.mark.parametrize("role", ["edge", "cloud"])
-def test_dynamic_edge_share_loads_only_the_local_instance(role: str) -> None:
-    raw = local_payload(role)
+def test_dynamic_edge_share_cloud_loads_its_local_cloud() -> None:
+    raw = local_payload("cloud")
     raw["deployment"]["scene"] = "edge_share"
 
     topology = LwdTopology.from_dict(raw)
-    config = LwdConfig.from_topology("node.yaml", role, 0, topology)
+    config = LwdConfig.from_topology("node.yaml", "cloud", 0, topology)
 
-    assert config.instance.name == f"{role}-a"
+    assert config.instance.name == "cloud-a"
     assert config.connections == ()
     assert not config.api.requested
-    assert topology.edges == topology.clouds == ()
+
+
+def test_dynamic_edge_share_edge_plan_loads_selected_instance() -> None:
+    topology = LwdTopology.from_dict(edge_share_edge_payload((0, 2)))
+    config = LwdConfig.from_topology("node.yaml", "edge", 2, topology)
+
+    assert topology.is_dynamic_edge_share_plan
+    assert topology.edge_share_plan is not None
+    assert topology.edge_share_plan.cloud_for(2) == "cloud-2"
+    assert config.instance.id == 2
+    assert config.instance.name is None
+    assert config.api.attach == "10.10.0.31:8100"
+    assert config.connections == ()
 
 
 @pytest.mark.parametrize("field", ["edges", "clouds", "instance_links"])
@@ -573,6 +610,19 @@ def test_ready_cloud_session_live_or_unknown_does_not_release() -> None:
 
     assert driver.checks == [("cloud-a", session), ("cloud-a", session)]
     assert [op for op in driver.operations if op[0] == "release"] == []
+
+
+def test_discovery_reports_local_link_state_for_plan_liveness() -> None:
+    desc = descriptor()
+    discovery = membership.LwdEdgeDiscovery(
+        _Scanner([[desc]]),
+        membership.LwdEdgeMembership("edge-a", "edge-boot-a"),
+        _DiscoveryDriver(),
+    )
+
+    assert not discovery.has_local_link_state("cloud-a")
+    assert discovery.run_once() == ("cloud-a",)
+    assert discovery.has_local_link_state("cloud-a")
 
 
 def test_ready_cloud_session_checks_use_bounded_concurrency() -> None:

@@ -24,6 +24,15 @@ edge declares an `api` block. In every other scene each instance runs its own
 independent engine, and `rpc_port` / `attach` are rejected outright on both
 data planes.
 
+Dynamic `edge_share` keeps this shared-engine model but takes its logical
+edges from an explicit edge-side plan (`edges[]` plus one-to-one,
+cloud-name-based `instance_links`). Edge ids may be sparse below
+`LWD_API_MAX_FRONTENDS`; the local frontend `client_index` remains the edge id,
+while dynamic membership uses the derived wire identity
+`instance_<id>`. Cloud-side files stay local cloud configurations.
+Plan-update rules and the pair-liveness boundary are in
+`docs/design/lwd_dynamic_edge_share_plan.md`.
+
 `edges[].api.rpc_port` names the primary's registration endpoint (it must be
 declared by edge 0); it accepts the frontends of every edge whose
 `api.attach` equals that endpoint. `api.attach` sends this instance's frontend
@@ -57,8 +66,12 @@ It carries msgpack dictionaries over a ZMQ ROUTER/DEALER connection:
    `LWD_FRONTEND_BARRIER`. Errors at any stage use `LWD_FRONTEND_ERROR`.
 
 The client index and count come from the resolved LWD topology, not process
-start order. `--api-server-count` must equal the number of instances served by
-that shared engine.
+start order. For device-comm shared deployments, `--api-server-count` must
+equal the number of instances served by that shared engine. Host-comm
+`edge_share` reserves the full `LWD_API_MAX_FRONTENDS` capacity regardless of
+the plan size; the planned remote frontend indices drive the startup barrier,
+and frontends declared later may attach into spare capacity without
+restarting the primary.
 
 ## Startup barrier
 
@@ -70,10 +83,18 @@ with the missing client indices. Leaving the context then performs the native
 engine handshake with the complete frontend set. Thus no engine handshake can
 pass before all required frontends are registered.
 
+Host-comm primaries provision the reserved engine IO band of eight two-port
+slots and pre-seed every slot; the barrier waits only for the planned remote
+frontend indices. A spare-capacity frontend that registers before them does
+not satisfy the barrier. A dynamically added plan edge later uses its own
+edge id as the frontend slot, and a removed edge's still-running frontend is
+not part of plan-pair liveness.
+
 ## `client_index` output routing
 
 The native request path already stamps each request with its originating
 `request.client_index`. LWD does not add a second frontend-routing protocol:
 engine output is sent through the output socket at that same index, returning
 it to the frontend that accepted the request. The primary always occupies slot
-0; attached frontends occupy their topology edge IDs in slots 1 through N-1.
+0; attached frontends occupy their topology edge IDs. In dynamic sparse plans
+those ids may leave unused slots below the reserved capacity.

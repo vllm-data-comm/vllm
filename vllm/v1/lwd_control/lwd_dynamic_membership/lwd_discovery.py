@@ -9,7 +9,7 @@ import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from ipaddress import ip_network
@@ -161,6 +161,7 @@ class LwdEdgeDiscovery:
         monotonic: Callable[[], float] = time.monotonic,
         release_executor: Executor | None = None,
         retry_max_s: float = 60.0,
+        cloud_names: Set[str] | None = None,
     ) -> None:
         self._scanner = scanner
         self._membership = membership
@@ -178,6 +179,7 @@ class LwdEdgeDiscovery:
         self._preconnect_failures: dict[str, int] = {}
         self._next_preconnect_at: dict[str, float] = {}
         self._closed = False
+        self._cloud_names = frozenset(cloud_names) if cloud_names is not None else None
 
     def run_once(self) -> tuple[str, ...]:
         if self._closed:
@@ -185,6 +187,12 @@ class LwdEdgeDiscovery:
         now = self._monotonic()
         self._reap_releases()
         descriptors = self._scanner.scan_once()
+        if self._cloud_names is not None:
+            descriptors = tuple(
+                descriptor
+                for descriptor in descriptors
+                if descriptor.cloud_name in self._cloud_names
+            )
         present = {descriptor.cloud_name for descriptor in descriptors}
         ready_views: dict[str, LwdEdgeView] = {}
         for descriptor in descriptors:
@@ -234,6 +242,16 @@ class LwdEdgeDiscovery:
             name
             for name in self._membership.discovered_clouds
             if self._cloud_ready(name)
+        )
+
+    def has_local_link_state(self, cloud_name: str) -> bool:
+        """Whether discovery still owns membership or retry/release state."""
+        return (
+            self._membership.view(cloud_name) is not None
+            or cloud_name in self._sessions
+            or cloud_name in self._releasing
+            or cloud_name in self._next_preconnect_at
+            or cloud_name in self._release_retry_after
         )
 
     def _reconcile_ready_views(self, ready_views: dict[str, LwdEdgeView]) -> None:
@@ -453,16 +471,25 @@ class LwdEdgeDiscoveryService:
         self._scan_interval_s = scan_interval_s
         self._missing_retry_max_seconds = missing_retry_max_seconds
         self._stop = threading.Event()
-        self._thread = threading.Thread(
+        self._lifecycle_lock = threading.Lock()
+        self._thread = self._new_thread()
+
+    def _new_thread(self) -> threading.Thread:
+        return threading.Thread(
             target=self._run, name="lwd-edge-discovery", daemon=True
         )
 
     def start(self) -> None:
-        self._thread.start()
+        with self._lifecycle_lock:
+            if not self._thread.is_alive():
+                self._thread.start()
 
     def _run(self) -> None:
         interval = self._scan_interval_s
-        while not self._stop.is_set():
+        while True:
+            with self._lifecycle_lock:
+                if self._stop.is_set():
+                    return
             try:
                 self._discovery.run_once()
                 interval = self._scan_interval_s
@@ -476,6 +503,28 @@ class LwdEdgeDiscoveryService:
         if self._thread.is_alive():
             self._thread.join(timeout=5.0)
         self._discovery.close()
+
+    def pause(self) -> None:
+        """Stop scanning without closing discovery state or active links.
+
+        Dynamic edge_share plan removal pauses a link before its liveness
+        verdict. The discovery object, driver, membership and release
+        executor are preserved so a rejected plan revision can resume exactly
+        the link it inspected.
+        """
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=5.0)
+
+    def resume(self) -> None:
+        """Resume a paused service; the discovery state is unchanged."""
+        with self._lifecycle_lock:
+            self._stop.clear()
+            if self._thread.is_alive():
+                self._thread.join(timeout=1.0)
+            if not self._thread.is_alive():
+                self._thread = self._new_thread()
+                self._thread.start()
 
     def is_alive(self) -> bool:
         return self._thread.is_alive()

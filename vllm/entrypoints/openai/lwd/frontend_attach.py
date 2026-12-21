@@ -146,6 +146,8 @@ class FrontendAttachPlan:
     mode: str
     client_index: int
     client_count: int
+    expected_client_indices: tuple[int, ...]
+    """Non-primary edge ids whose frontend registrations gate the barrier."""
     endpoint: str
     api_bind_base_port: int
     topology_digest: str
@@ -186,7 +188,12 @@ def resolve_attach_plan(args: Any) -> FrontendAttachPlan | None:
             "[LWD] API attachment cannot be combined with "
             "--data-parallel-multi-port-external-lb"
         )
-    count = len(lwd.topology.engine_members("edge", lwd.instance_id))
+    # The planned frontend count, not max(edge_id) + 1: dynamic edge_share
+    # plans may use sparse slots below the reserved capacity. Host-comm
+    # primaries still provision the whole capacity so later frontends attach
+    # without a restart.
+    members = lwd.topology.engine_members("edge", lwd.instance_id)
+    count = len(members)
     requested_count = getattr(args, "api_server_count", None)
     # The host-comm primary sets the reserved band capacity
     # programmatically (lwd_dispatch_attach_frontend): that value is
@@ -207,6 +214,9 @@ def resolve_attach_plan(args: Any) -> FrontendAttachPlan | None:
         mode=mode,
         client_index=lwd.instance_id,
         client_count=count,
+        expected_client_indices=tuple(
+            sorted(edge_id for edge_id in members if edge_id != 0)
+        ),
         endpoint=endpoint,
         api_bind_base_port=lwd.topology.deployment.api_bind_base_port,
         topology_digest=lwd.topology.digest,
@@ -400,6 +410,7 @@ class FrontendAttachServer:
         frontend_args: dict[str, Any] | None = None,
         api_bind_base_port: int = LWD_API_BIND_BASE_PORT_DEFAULT,
         expected_attaches: int | None = None,
+        expected_client_indices: tuple[int, ...] | None = None,
     ) -> None:
         host, port = parse_endpoint(endpoint, "api endpoint")
         self.endpoint = get_tcp_uri(host, port)
@@ -413,10 +424,14 @@ class FrontendAttachServer:
         # Capacity, not the yaml plan: the number of frontend slots the
         # primary provisions (registration index bounds, pre-seeded engine
         # IO addresses). The yaml plan governs which instances the engine
-        # routes; the barrier waits only for the planned remote frontends.
+        # routes; the barrier waits only for planned remote indices when they
+        # are supplied, and spare-capacity frontends do not satisfy it.
         self.client_count = client_count
+        self.expected_client_indices = expected_client_indices
         self.expected_attaches = (
-            client_count - 1 if expected_attaches is None else expected_attaches
+            len(expected_client_indices)
+            if expected_client_indices is not None
+            else (client_count - 1 if expected_attaches is None else expected_attaches)
         )
         self.config_payload = config_payload
         self.frontend_args_payload = frontend_args or {}
@@ -485,16 +500,33 @@ class FrontendAttachServer:
         window remains a startup failure."""
         timeout = _ATTACH_GRACE_S if timeout is None else timeout
         deadline = time.monotonic() + timeout
+        expected_indices = getattr(self, "expected_client_indices", None)
+        if expected_indices is not None:
+            expected_indices = frozenset(expected_indices)
+        expected_count = (
+            len(expected_indices)
+            if expected_indices is not None
+            else self.expected_attaches
+        )
         lwd_logger.info(
             "[LWD][frontend-attach] waiting up to %.0fs for %d frontend(s) at %s",
             timeout,
-            self.expected_attaches,
+            expected_count,
             self.endpoint,
         )
-        while len(self._reported) < self.expected_attaches:
+        while (
+            not expected_indices.issubset(self._reported)
+            if expected_indices is not None
+            else len(self._reported) < self.expected_attaches
+        ):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                missing = sorted(set(range(1, self.client_count)) - set(self._reported))
+                if expected_indices is not None:
+                    missing = sorted(set(expected_indices) - set(self._reported))
+                else:
+                    missing = sorted(
+                        set(range(1, self.client_count)) - set(self._reported)
+                    )
                 lwd_logger.warning(
                     "[LWD][frontend-attach] grace window elapsed; proceeding "
                     "with the registered frontends (elastic partial start). "
@@ -868,6 +900,7 @@ def create_frontend_registration_server(
         frontend_args=compute_frontend_args_payload(args),
         api_bind_base_port=plan.api_bind_base_port,
         expected_attaches=plan.client_count - 1,
+        expected_client_indices=plan.expected_client_indices,
     )
 
 

@@ -12,12 +12,16 @@ from .topology import (
     LwdConnectionId,
     LwdDP,
     LwdDPConnection,
+    LwdEdgeShareLink,
+    LwdEdgeSharePlan,
+    LwdEdgeSharePlanUpdate,
     LwdGateway,
     LwdObservabilityConfig,
     LwdTopology,
     LwdTopologyIncrement,
     LwdTopologyUpdateRejected,
     diff_topology,
+    validate_edge_share_plan_update,
 )
 
 __all__ = [
@@ -27,6 +31,9 @@ __all__ = [
     "LwdCoordinationConfig",
     "LwdDP",
     "LwdDPConnection",
+    "LwdEdgeShareLink",
+    "LwdEdgeSharePlan",
+    "LwdEdgeSharePlanUpdate",
     "LwdGateway",
     "LwdObservabilityConfig",
     "LwdTopology",
@@ -35,6 +42,7 @@ __all__ = [
     "diff_topology",
     "log_lwd_config",
     "resolve_lwd_config",
+    "validate_edge_share_plan_update",
 ]
 
 
