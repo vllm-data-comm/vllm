@@ -22,10 +22,10 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_client import (
 )
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_probe_runtime import (
     LwdProbeRuntime,
-    validate_source_ip,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
 from vllm.v1.lwd_control.lwd_comm.lwd_prefix import PROBE_HEADROOM_S, LwdProbeResult
+from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import validate_source_ip
 
 
 class LwdProbeSubmission(Enum):
@@ -92,6 +92,9 @@ class LwdEdgeProbeManager:
     ) -> None:
         self._vllm_config = vllm_config
         self._wakeup = wakeup
+        # coordination.source_ip is the prefix-cache coordination pool's own
+        # knob (a separate network from the edge-cloud control plane's
+        # dp.addr domain); OS routing decides the source when omitted.
         coordination = vllm_config.lwd_config.coordination
         self._source_ip = validate_source_ip(
             coordination.source_ip if coordination is not None else None
