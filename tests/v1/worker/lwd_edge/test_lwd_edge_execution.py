@@ -121,6 +121,45 @@ def test_unembed_waits_for_receive_completion_before_lm_head(
     assert output.sampled_token_ids == [[1, 1]]
 
 
+@pytest.mark.parametrize(
+    ("host_comm", "expected_timeout"),
+    [(True, 15.0), (False, None)],
+)
+def test_down_recv_wait_timeout_follows_comm_mode(
+    host_comm: bool,
+    expected_timeout: float | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host comm (UCX) times out a dead cloud's in-flight DOWN recv; device
+    comm (HCCL) keeps its original no-deadline wait."""
+    event = _ReceiveEvent()
+    runner = _EdgeRunner(_model_config(tmp_path), event)
+    runner._lwd_host_comm = host_comm
+    captured: list[float | None] = []
+    original_wait = LwdTransferFuture.wait
+
+    def fake_wait(self: LwdTransferFuture, timeout: float | None = None) -> object:
+        captured.append(timeout)
+        return original_wait(self, timeout)
+
+    monkeypatch.setattr(LwdTransferFuture, "wait", fake_wait)
+    batch = LwdUnembedBatch(
+        req_ids=["request-a"],
+        num_accept_tokens=[2],
+        recv_num_elements=4,
+        top_id_ths=[[0, 0]],
+    )
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda self, stream: None)
+    monkeypatch.setattr(
+        torch.accelerator, "current_stream", lambda: torch.Stream(device="cpu")
+    )
+
+    runner.execute_lwd_unembed(0, batch)
+
+    assert captured == [expected_timeout]
+
+
 def test_zero_row_unembed_skips_transport_and_lm_head(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
