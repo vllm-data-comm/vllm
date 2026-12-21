@@ -151,6 +151,19 @@ class LwdUnsupportedRequestError(VLLMValidationError):
     """The edge cannot honor a requested capability."""
 
 
+class _LwdHeartbeatSweepTick:
+    """Input-queue sentinel of the idle-safe liveness thread.
+
+    The engine thread runs the heartbeat sweep when it sees this, so a
+    silently-dead cloud DP is detected, logged and gated even while no
+    request keeps the engine stepping (idle-kill would otherwise stay
+    unflagged until the next request).
+    """
+
+
+_LWD_HEARTBEAT_SWEEP_TICK = _LwdHeartbeatSweepTick()
+
+
 class LwdEdgeEngineCore(LwdBaseEngineCore):
     """Edge PO engine: control plane to every cloud DP rank, cloud limits
     check and native stepping."""
@@ -253,6 +266,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             )
         )
         self._lwd_heartbeat.subscribe(self._lwd_apply_silent_clouds)
+        # Idle-safe liveness sweep: an engine with no traffic never steps, so
+        # the step loop cannot carry the sweep. This thread only touches the
+        # input queue (the monitor and its verdict side-effects stay on the
+        # engine thread); posting a tick wakes the loop to run one sweep.
+        self._lwd_heartbeat_sweep_stop = threading.Event()
+        threading.Thread(
+            target=self._lwd_heartbeat_sweep_thread,
+            name="lwd-edge-heartbeat-sweep",
+            daemon=True,
+        ).start()
         # Adopted-cloud state must exist before the control plane starts:
         # a cloud's scheduling limits can arrive mid-assembly (the startup
         # wait below is exactly that arrival), and the params handler
@@ -524,6 +547,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self.scheduler._lwd_prefix_hash_block_size = control.hash_block_size
 
     def shutdown(self) -> None:
+        sweep_stop = getattr(self, "_lwd_heartbeat_sweep_stop", None)
+        if sweep_stop is not None:
+            sweep_stop.set()
         service = getattr(self, "_lwd_dynamic_service", None)
         if service is not None:
             service.stop()
@@ -884,6 +910,11 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self, request_type: EngineCoreRequestType, request: Any
     ) -> None:
         if request_type == EngineCoreRequestType.WAKEUP and isinstance(
+            request, _LwdHeartbeatSweepTick
+        ):
+            self._lwd_heartbeat.sweep()
+            return
+        if request_type == EngineCoreRequestType.WAKEUP and isinstance(
             request, (LwdEdgeCommand, LwdEdgeParamsReady)
         ):
             self._lwd_handle_dynamic_event(request)
@@ -1086,6 +1117,15 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             connector.poll()
         except Exception:
             lwd_logger.exception("[LWD] dynamic connection polling failed; will retry")
+
+    def _lwd_heartbeat_sweep_thread(self) -> None:
+        stop = getattr(self, "_lwd_heartbeat_sweep_stop", None)
+        if stop is None:
+            return
+        while not stop.wait(_LWD_SWEEP_INTERVAL_S):
+            self.input_queue.put_nowait(
+                (EngineCoreRequestType.WAKEUP, _LWD_HEARTBEAT_SWEEP_TICK)
+            )
 
     def has_work(self) -> bool:
         connector = self._lwd_dynamic_connector
