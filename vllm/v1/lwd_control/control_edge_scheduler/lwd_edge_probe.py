@@ -233,15 +233,24 @@ class LwdEdgeProbeManager:
         # kept here, and next() keeps its original rotation semantics.
         healthy = self._health.candidates(scope=frozenset(allowed), exclude_silent=True)
         targets = tuple(allowed[key] for key in healthy if key in allowed)
-        if self._uses_prefix_hit(request):
-            return targets
-        if not targets:
-            return ()
-        healthy_ids = {(target.cloud_id, target.dp_idx) for target in targets}
-        selected = self._health.next(allowed=healthy_ids)
-        if selected is None:
-            return ()
-        return (allowed[selected],)
+        use_prefix = self._uses_prefix_hit(request)
+        if targets and not use_prefix:
+            healthy_ids = {(target.cloud_id, target.dp_idx) for target in targets}
+            selected = self._health.next(allowed=healthy_ids)
+            targets = () if selected is None else (allowed[selected],)
+        lwd_logger.info(
+            "[edge-probe] select req=%s edge=%s mm=%s use_prefix=%s "
+            "visible=%s silent=%s eligible=%s targets=%s",
+            request.request_id,
+            edge_id,
+            bool(getattr(request, "mm_features", None)),
+            use_prefix,
+            tuple(allowed),
+            self._health.silent,
+            healthy,
+            targets,
+        )
+        return targets
 
     def submit(self, request: Any) -> LwdProbeSubmission:
         if request.request_id in self._inflight:
@@ -321,7 +330,11 @@ class LwdEdgeProbeManager:
                 outcome = future.result()
             except BaseException as exc:
                 lwd_logger.warning(
-                    "[LWD] probe batch failed; using full prefill", exc_info=True
+                    "[edge-probe] batch failed req=%s nonce=%d targets=%s",
+                    request.request_id,
+                    nonce,
+                    targets,
+                    exc_info=True,
                 )
                 outcome = tuple((target, None, None, 0, exc) for target in targets)
             enqueue("probe", outcome)
@@ -447,23 +460,35 @@ class LwdEdgeProbeManager:
             for target, result, chain, build_size, error in outcome:
                 dp_id = (target.cloud_id, target.dp_idx)
                 if error is not None or result is None:
-                    if self._health.record_failure(dp_id):
-                        # The rotation skips this cloud DP until its cooldown
-                        # expires (or a probe succeeds after it) — the
-                        # "all requests stayed on the other cloud"
-                        # signature when the target is a runtime-adopted
-                        # cloud whose HTTP endpoint is not answering.
+                    cooldown = self._health.record_failure(dp_id)
+                    lwd_logger.warning(
+                        "[edge-probe] failed req=%s nonce=%d target=%s mm=%s error=%r",
+                        request_id,
+                        nonce,
+                        target,
+                        bool(inflight.media_items),
+                        error if error is not None else "missing probe result",
+                    )
+                    if cooldown:
                         lwd_logger.error(
-                            "[LWD] probe target cloud=%d dp=%d entered cooldown "
-                            "after repeated failures (url=%s); it re-enters "
-                            "the rotation once a probe succeeds",
+                            "[LWD] probe target cloud=%s dp=%d entered cooldown "
+                            "after repeated failures req=%s nonce=%d",
                             target.cloud_id,
                             target.dp_idx,
-                            self._targets.get(target),
+                            request_id,
+                            nonce,
                         )
                     failed.append(target)
                     continue
                 self._health.record_success(dp_id)
+                lwd_logger.debug(
+                    "[edge-probe] success req=%s nonce=%d target=%s mm=%s hit=%d",
+                    request_id,
+                    nonce,
+                    target,
+                    bool(inflight.media_items),
+                    result.hit_tokens,
+                )
                 learned = int(result.block_size)
                 self._hash_sizes[dp_id] = learned
                 if chain is not None and learned != build_size:

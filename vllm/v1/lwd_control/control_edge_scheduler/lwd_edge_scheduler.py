@@ -249,6 +249,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             return
         self._lwd_connections = tuple(sorted((*self._lwd_connections, connection_id)))
         self._lwd_resize_seat_pool()
+        lwd_logger.info(
+            "[edge-route] opened connection=%s routes=%s",
+            connection_id,
+            self._lwd_connections,
+        )
 
     def lwd_begin_connection_release(
         self, connection_id: LwdConnectionId
@@ -259,6 +264,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             if candidate != connection_id
         )
         self._lwd_resize_seat_pool()
+        lwd_logger.info(
+            "[edge-route] release started connection=%s routes=%s",
+            connection_id,
+            self._lwd_connections,
+        )
         return tuple(
             sorted(
                 request_id
@@ -327,6 +337,13 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 if hits.get(connection_id) == best_hit
             }
         if not candidates:
+            lwd_logger.error(
+                "[edge-route] no probe target req=%s edge=%s hits=%s routes=%s",
+                request.request_id,
+                edge_id,
+                hits,
+                self._lwd_connections,
+            )
             raise RuntimeError(f"[LWD] no probe target for edge_id={edge_id}")
         best = min(
             candidates.values(),

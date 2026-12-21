@@ -420,10 +420,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # First registration wins: a later replay of the same increment
         # confirms the rotation membership without rewriting the URL.
         self._lwd_probe_manager.register_connection(connection.connection_id, url)
-        lwd_logger.error(
-            "[LWD] probe target registered: connection=%s url=%s rotation=%s "
-            "(probes — and the routing preference they produce — now "
-            "spread over every adopted cloud)",
+        lwd_logger.info(
+            "[LWD] probe target registered: connection=%s url=%s rotation=%s",
             connection.connection_id,
             url,
             self._lwd_probe_manager.rotation(),
@@ -874,11 +872,16 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         try:
             if isinstance(event, LwdEdgeCommand):
                 connector.handle(event)
-            else:
-                connector.note_cloud_params(event.connection_id)
+            elif not connector.note_cloud_params(event.connection_id):
+                lwd_logger.warning(
+                    "[edge-route] no pending connection for params connection=%s",
+                    event.connection_id,
+                )
         except Exception:
             lwd_logger.exception(
-                "[LWD] dynamic connection command failed; route stays closed"
+                "[LWD] dynamic connection command failed; route stays closed "
+                "connection=%s",
+                event.key if isinstance(event, LwdEdgeCommand) else event.connection_id,
             )
 
     def _lwd_handle_refill(self, notify: LwdRefillNotify) -> None:
@@ -997,13 +1000,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _lwd_drain_probe_completions(self) -> None:
         for completion in self._lwd_probe_manager.drain():
             if not completion.activated:
-                if not completion.candidates:
-                    lwd_logger.warning(
-                        "[edge-probe] all candidates failed req=%s targets=%s; "
-                        "using full prefill",
-                        completion.request.request_id,
-                        completion.failed_targets,
-                    )
                 hits = {
                     candidate.connection_id: candidate.normalized_hit_tokens(
                         completion.request.num_prompt_tokens
@@ -1013,6 +1009,14 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 target = self.scheduler.lwd_select_probe_target(
                     completion.request, hits
                 )
+                if not completion.candidates:
+                    lwd_logger.warning(
+                        "[edge-probe] all candidates failed req=%s targets=%s; "
+                        "using full prefill on target=%s",
+                        completion.request.request_id,
+                        completion.failed_targets,
+                        target,
+                    )
                 candidate = next(
                     (
                         item
