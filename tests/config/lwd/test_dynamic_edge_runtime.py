@@ -5,14 +5,172 @@
 from __future__ import annotations
 
 import ast
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from lwd_config_under_test import LwdConfig, LwdConnectionId, LwdTopology
 from lwd_dynamic_membership_under_test import lwd_edge_runtime
-from test_dynamic_membership import descriptor, local_payload, prepare
+from test_dynamic_membership import descriptor, local_payload, membership, prepare
+
+
+@pytest.fixture
+def discovery_endpoints(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Run real HTTP probes; advance only the edge's retry clock without sleeping."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    state = SimpleNamespace(now=0.0, responses={}, requests=[], sleeps=[])
+
+    def sleep(seconds: float) -> None:
+        state.sleeps.append(seconds)
+        state.now += seconds
+
+    monkeypatch.setattr(
+        lwd_edge_runtime,
+        "time",
+        SimpleNamespace(monotonic=lambda: state.now, sleep=sleep),
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            assert isinstance(self.server, HTTPServer)
+            port = self.server.server_port
+            state.requests.append((port, self.path, self.client_address[0]))
+            cloud = state.responses[port](state.now)
+            if cloud is None:
+                self.send_error(503, "NOT_READY")
+                return
+            payload = (
+                cloud.discovery_dict()
+                if self.path.endswith("/discovery")
+                else cloud.to_dict()
+            )
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode())
+
+    servers = [HTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
+    state.ports = [server.server_port for server in servers]
+    threads = [
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        for server in servers
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        yield state
+    finally:
+        for server, thread in zip(servers, threads):
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+def _startup_config(ports: list[int], interval: float = 5.0) -> LwdConfig:
+    raw = local_payload("edge")
+    raw["dp"][0]["addr"] = "127.0.0.1"
+    raw["discovery"] = {
+        "cloud_cidrs": ["127.0.0.1/32"],
+        "coord_ports": ports,
+        "scan_interval_s": interval,
+        "connect_timeout": 3.0,
+    }
+    return LwdConfig.from_topology("edge.yaml", "edge", 0, LwdTopology.from_dict(raw))
+
+
+def _local_cloud(port: int) -> Any:
+    return membership.LwdCloudDescriptor.from_dict(
+        descriptor().to_dict()
+        | {"coord_addr": "127.0.0.1", "coord_port": port, "boot_id": f"boot-{port}"}
+    )
+
+
+def test_edge_retries_until_cloud_serves_its_descriptor(
+    discovery_endpoints: Any,
+) -> None:
+    state = discovery_endpoints
+    port = state.ports[0]
+    cloud = _local_cloud(port)
+    state.responses[port] = lambda now: cloud if now >= 10 else None
+
+    lwd_edge_runtime.lwd_wait_for_cloud(_startup_config([port]))
+
+    assert state.sleeps == [5.0, 5.0]
+    assert state.requests == [(port, "/v1/lwd/discovery", "127.0.0.1")] * 3 + [
+        (port, "/v1/lwd/descriptor", "127.0.0.1")
+    ]
+
+
+def test_edge_stops_retrying_at_half_hour(discovery_endpoints: Any) -> None:
+    state = discovery_endpoints
+    port = state.ports[0]
+    state.responses[port] = lambda now: None
+
+    with pytest.raises(TimeoutError, match="1800s"):
+        lwd_edge_runtime.lwd_wait_for_cloud(_startup_config([port], interval=700.0))
+
+    assert state.sleeps == [700.0, 700.0, 400.0]
+    assert len(state.requests) == 3
+
+
+def test_edge_rejects_a_scan_finishing_after_deadline(discovery_endpoints: Any) -> None:
+    state = discovery_endpoints
+    port = state.ports[0]
+    cloud = _local_cloud(port)
+
+    def late_cloud(now: float) -> Any:
+        state.now = 1801.0
+        return cloud
+
+    state.responses[port] = late_cloud
+    with pytest.raises(TimeoutError, match="1800s"):
+        lwd_edge_runtime.lwd_wait_for_cloud(_startup_config([port]))
+    assert not state.sleeps
+    assert state.requests[-1][1] == "/v1/lwd/descriptor"
+
+
+def test_edge_retries_conflicting_clouds_before_startup(
+    discovery_endpoints: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = discovery_endpoints
+    logger = Mock()
+    monkeypatch.setattr(lwd_edge_runtime, "lwd_logger", logger)
+    clouds = {port: _local_cloud(port) for port in state.ports}
+    first, second = state.ports
+    state.responses[first] = lambda now: clouds[first] if now < 5 else None
+    state.responses[second] = lambda now: clouds[second]
+
+    lwd_edge_runtime.lwd_wait_for_cloud(_startup_config(state.ports))
+
+    logger.exception.assert_called_once_with("[LWD] cloud discovery failed")
+    assert state.sleeps == [5.0]
+    assert {p for p, path, _ in state.requests if path.endswith("/descriptor")} == set(
+        state.ports
+    )
+
+
+def test_edge_conflict_retries_respect_startup_deadline(
+    discovery_endpoints: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = discovery_endpoints
+    logger = Mock()
+    monkeypatch.setattr(lwd_edge_runtime, "lwd_logger", logger)
+    for port in state.ports:
+        cloud = _local_cloud(port)
+        state.responses[port] = lambda now, cloud=cloud: cloud
+
+    with pytest.raises(TimeoutError, match="1800s after 3 scans"):
+        lwd_edge_runtime.lwd_wait_for_cloud(
+            _startup_config(state.ports, interval=700.0)
+        )
+
+    assert logger.exception.call_count == 3
+    assert state.sleeps == [700.0, 700.0, 400.0]
 
 
 class _Executor:
