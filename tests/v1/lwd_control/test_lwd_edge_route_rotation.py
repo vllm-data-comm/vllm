@@ -29,7 +29,7 @@ def _scheduler(edge_id: int) -> LwdEdgeScheduler:
         connection_id: LwdCloudDpAccount(connection_id) for connection_id in connections
     }
     scheduler._lwd_last_engine = _lwd_first_connection(connections, edge_id) - 1
-    scheduler._lwd_edge_share = False
+    scheduler._lwd_iaas = False
     scheduler._lwd_instance_id = edge_id
     scheduler._lwd_route = {}
     return scheduler

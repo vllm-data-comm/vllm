@@ -8,7 +8,7 @@
 > **主要风险**：ctypes 直调 ibverbs 的结构体布局需与目标机 libibverbs 核对；
 > hns 无 UD/rdma_cm，无先例的开源库可整体借用（参照 CANN hcomm 自建实现）。
 > **怎么验**：假 ibverbs 单测（沿用假 libucp 方法）→ 1E1C 真机单通道
-> eager/put 回环 → edge_share 2×2 → 与 ib_write_bw 对比吞吐。
+> eager/put 回环 → iaas 2×2 → 与 ib_write_bw 对比吞吐。
 > 状态：设计中｜基线：UHC1（`9deaaae775` / `d38608acb`）｜参照：
 > `C:\cann\hcomm`（host_rdma_connection.cc、transport_heterog_raw_roce.cc）、
 > `C:\libfabric`（分层哲学）、UHC2 实验分支 `uhc2-cm-experiment`（教训）。
@@ -159,7 +159,7 @@ worker/tag 前缀/串行握手/posts 撤回等机制全部不需要）。
 | --- | --- | --- |
 | P1 | `verbs.py` 绑定 + `vrb_link.py`（PD/QP/CQ/MR/modify）+ UHC3 握手 + eager SEND 收发 | 1E1C 真机：hello→QP up→小帧回环，`ss` 只见 data_port 一条 TCP |
 | P2 | put 路径（WRITE+doorbell+ACK，复用既有机制）+ 大帧压测 | 单通道 ≥ ib_write_bw 的 80%（≥2GB/s） |
-| P3 | 重连/重启/keepalive + 分步日志 + 假 ibverbs 单测（dispatch/握手/WR 字段/重连状态机） | edge_share 2×2 拉起 + 断链注入恢复 |
+| P3 | 重连/重启/keepalive + 分步日志 + 假 ibverbs 单测（dispatch/握手/WR 字段/重连状态机） | iaas 2×2 拉起 + 断链注入恢复 |
 | P4 | 性能调优（WR 合批、CQ 事件通道可选项）与回归全量 | 与 UCX 基线（1127-2 记录的 2.5GB/s）持平或更好 |
 
 ## 12. 风险与对策

@@ -43,7 +43,7 @@ class LwdParallelGroupsSpec:
     hold the co-located ranks of every DP (MoE engines run their DP
     collectives there) and its EP groups span every cloud rank (experts
     sharded dp x tp, as natively). Each DP connection adds one edge-cloud rank
-    pair for the data-plane channels; in a one-edge lwd_cluster topology the
+    pair for the data-plane channels; in a one-edge maas topology the
     edge process serves every connection, so its endpoint rank holds several
     channel pairs.
 
@@ -90,10 +90,10 @@ class LwdParallelGroupsSpec:
         scene = topology.deployment.scene
         # 1. One allocation per edge instance (its DPs share its ranks: one
         # process serves them all) and one per cloud DP (one engine each).
-        # edge_share has several logical frontend IDs but exactly one edge
+        # iaas has several logical frontend IDs but exactly one edge
         # engine/allocation. Only that engine joins the shared world; its
         # attach-only API processes do not create parallel groups.
-        edge_instances = topology.edges[:1] if scene == "edge_share" else topology.edges
+        edge_instances = topology.edges[:1] if scene == "iaas" else topology.edges
         edge_allocations = [edge.dp[0].ranks for edge in edge_instances]
         cloud_allocations = [dp.ranks for cloud in topology.clouds for dp in cloud.dp]
         seen: set[int] = set()
@@ -109,7 +109,7 @@ class LwdParallelGroupsSpec:
         # (PCP 0, TP 0) rank and the worker sends it from the endpoint, so
         # the two must be the same rank; the endpoint then broadcasts what it
         # receives within the DP's TP and PCP groups. In a one-edge
-        # lwd_cluster the edge process serves every DP connection, so its
+        # maas the edge process serves every DP connection, so its
         # endpoint rank holds several channels by design.
         connections = [
             connection

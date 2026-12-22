@@ -18,7 +18,7 @@ edges:
     dp: [{dp_idx: 0, addr: 135.130.1.2}]  # no api block = own API server
 ```
 
-A **shared edge engine exists only in `scene: edge_share`**: every logical edge
+A **shared edge engine exists only in `scene: iaas`**: every logical edge
 is a frontend of the one engine whose primary is edge 0, whether or not that
 edge declares an `api` block. In every other scene each instance runs its own
 independent engine, and `rpc_port` / `attach` are rejected outright on both

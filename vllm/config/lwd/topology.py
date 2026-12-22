@@ -149,11 +149,11 @@ class LwdHostDataPlane:
 
 
 LWD_API_BIND_BASE_PORT_DEFAULT = 61000
-"""Default ``deployment.api_bind_base_port``: the reserved edge_share
+"""Default ``deployment.api_bind_base_port``: the reserved iaas
 engine IO band then occupies [61000, 61015]."""
 
 LWD_API_MAX_FRONTENDS = 8
-"""Frontend capacity of the edge_share engine IO band: two reserved
+"""Frontend capacity of the iaas engine IO band: two reserved
 ports per frontend (``api_bind_base_port + 2*idx / +1``), 16 in total.
 The cap is enforced where ports are actually occupied (the
 ``engine_io_addresses`` derivation: bind side, pre-seed and
@@ -195,7 +195,7 @@ class LwdDiscovery:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdDeployment:
-    scene: Literal["edge_share", "lwd_cluster"]
+    scene: Literal["iaas", "maas"]
     """Static layouts contain a complete inventory; dynamic layouts contain only
     the local instance and discover cloud endpoints before serving requests."""
     edges_num: Annotated[int, Field(strict=True, ge=0)] = 0
@@ -211,15 +211,15 @@ class LwdDeployment:
     @model_validator(mode="after")
     def validate_shape(self) -> "LwdDeployment":
         if (
-            self.scene != "edge_share"
+            self.scene != "iaas"
             and self.api_bind_base_port != LWD_API_BIND_BASE_PORT_DEFAULT
         ):
             raise ValueError(
-                "[LWD] deployment.api_bind_base_port is an edge_share "
+                "[LWD] deployment.api_bind_base_port is an iaas "
                 f"setting and must not be configured for scene={self.scene!r}"
             )
         if self.dynamic_membership and (
-            self.scene not in ("lwd_cluster", "edge_share")
+            self.scene not in ("maas", "iaas")
             or self.data_plane_comm != "host"
             or (
                 self.data_plane_host is not None
@@ -228,7 +228,7 @@ class LwdDeployment:
         ):
             raise ValueError(
                 "[LWD] dynamic_membership requires host in_process "
-                "with scene=lwd_cluster or edge_share"
+                "with scene=maas or iaas"
             )
         if not self.dynamic_membership and (self.edges_num < 1 or self.clouds_num < 1):
             raise ValueError("[LWD] static deployment instance counts must be positive")
@@ -358,7 +358,7 @@ class LwdObservabilityConfig:
 
 @dataclass(frozen=True, config=ConfigDict(extra="forbid"))
 class LwdCoordination:
-    """Prefix-cache coordination block, embedded per instance for lwd_cluster."""
+    """Prefix-cache coordination block, embedded per instance for maas."""
 
     enabled: StrictBool = False
     # Edge-side fields
@@ -676,7 +676,7 @@ class LwdTopology:
     @property
     def allows_sparse_instance_ids(self) -> bool:
         """Whether instance IDs are role-unique identities rather than indices."""
-        return self.deployment.scene == "lwd_cluster" and self.is_host_comm
+        return self.deployment.scene == "maas" and self.is_host_comm
 
     def rpc_port_owner(self, endpoint: str) -> int | None:
         """Edge instance that declares `endpoint` as its `api.rpc_port`."""
@@ -688,12 +688,12 @@ class LwdTopology:
     def engine_primary(self, role: str, identity: int) -> int:
         """Instance that hosts the engine serving this one.
 
-        A shared edge engine exists only in static ``edge_share``: every logical edge
+        A shared edge engine exists only in static ``iaas``: every logical edge
         is a frontend of the one engine whose primary is edge 0. Dynamic
-        edge_share and every other scene use independent engines; static
+        iaas and every other scene use independent engines; static
         ``api`` blocks name frontend endpoints without changing engine ownership.
         """
-        if role == "edge" and self.deployment.scene == "edge_share":
+        if role == "edge" and self.deployment.scene == "iaas":
             return 0
         return identity
 
@@ -972,12 +972,12 @@ class LwdTopology:
                     "[LWD] ranks per DP of a cloud instance must be a multiple "
                     f"of prefill_context_parallel_size {pcp_size}"
                 )
-        # Edge DPs reuse an allocation; edge_share also reuses it across instances.
+        # Edge DPs reuse an allocation; iaas also reuses it across instances.
         edges = self.edges
-        if self.deployment.scene == "edge_share":
+        if self.deployment.scene == "iaas":
             if len({(edge.dp[0].addr, edge.dp[0].ranks) for edge in edges}) != 1:
                 raise ValueError(
-                    "[LWD] edge_share instances must share edge ranks/address"
+                    "[LWD] iaas instances must share edge ranks/address"
                 )
             edges = edges[:1]
         allocations = [edge.dp[0] for edge in edges]
@@ -1001,21 +1001,21 @@ class LwdTopology:
         # Every cloud DP binds its ctrl_port on all interfaces, so two DPs on
         # the same address must not share a port. Ports may repeat across
         # addresses (their namespaces are independent), which also covers
-        # edge_share clouds hosted on distinct machines.
+        # iaas clouds hosted on distinct machines.
         dps = [dp for cloud in self.clouds for dp in cloud.dp]
         if len({(dp.addr, dp.ctrl_port) for dp in dps}) != len(dps):
             raise ValueError(
                 "[LWD] Cloud DPs on the same address must use "
                 "different ctrl_port values"
             )
-        if self.deployment.scene == "edge_share":
+        if self.deployment.scene == "iaas":
             for cloud_dps in zip(*(cloud.dp for cloud in self.clouds)):
                 if (
                     len({dp.addr for dp in cloud_dps}) == len(cloud_dps)
                     and len({dp.ctrl_port for dp in cloud_dps}) != 1
                 ):
                     raise ValueError(
-                        "[LWD] edge_share clouds on distinct addresses must use "
+                        "[LWD] iaas clouds on distinct addresses must use "
                         "the same ctrl_port per DP"
                     )
         coord_ports = [
@@ -1087,9 +1087,9 @@ class LwdTopology:
     def _validate_api(self) -> None:
         """Validate static frontend attach endpoints declared in ``edges[].api``.
 
-        A shared edge engine exists only in static ``edge_share``, so ``rpc_port``
+        A shared edge engine exists only in static ``iaas``, so ``rpc_port``
         and ``attach`` are rejected outright in every other scene on both
-        data planes. Within ``edge_share`` the block is edge-only, has exactly
+        data planes. Within ``iaas`` the block is edge-only, has exactly
         one field, one owner per endpoint, and every ``attach`` must resolve
         to a declared ``rpc_port``.
         """
@@ -1098,10 +1098,10 @@ class LwdTopology:
         declaring = [edge for edge in self.edges if edge.api is not None]
         if not declaring:
             return
-        if self.deployment.scene != "edge_share":
+        if self.deployment.scene != "iaas":
             raise ValueError(
                 "[LWD] edges[].api (rpc_port/attach) is only valid for "
-                f"scene=edge_share; got scene={self.deployment.scene!r}"
+                f"scene=iaas; got scene={self.deployment.scene!r}"
             )
         owners: dict[str, int] = {}
         for edge in declaring:
@@ -1126,7 +1126,7 @@ class LwdTopology:
                 if edge.id != 0:
                     raise ValueError(
                         "[LWD] api.rpc_port must be declared by edge 0, the "
-                        "primary of the shared edge_share engine"
+                        "primary of the shared iaas engine"
                     )
                 owners[api.rpc_port] = edge.id
         for edge in declaring:
@@ -1150,26 +1150,26 @@ class LwdTopology:
         assert self.instance_links is not None
         scene = self.deployment.scene
         edge_count, cloud_count = len(self.edges), len(self.clouds)
-        if scene == "edge_share":
+        if scene == "iaas":
             # A single pair is the degenerate form of the shared-edge
             # pipeline: it runs the attach frontend machinery and the
             # client_index-based request routing exactly like the N-pair
             # form, so a deployment can verify the whole pipeline with one
             # instance and grow by extending the plan. The equal-count
-            # clause below is the actual edge_share invariant; the count
+            # clause below is the actual iaas invariant; the count
             # itself is not, and every consumer is count-generic.
             if edge_count != cloud_count:
                 raise ValueError(
-                    "[LWD] edge_share requires equal edge/cloud instance IDs"
+                    "[LWD] iaas requires equal edge/cloud instance IDs"
                 )
             if (
                 len(self.instance_links) != edge_count
                 or len({link.edge for link in self.instance_links}) != edge_count
                 or len({link.cloud for link in self.instance_links}) != cloud_count
             ):
-                raise ValueError("[LWD] edge_share requires one-to-one instance links")
+                raise ValueError("[LWD] iaas requires one-to-one instance links")
         else:
-            # lwd_cluster is the one full-mesh family: the shape is derived
+            # maas is the one full-mesh family: the shape is derived
             # from the instance lists, not constrained by the scene label.
             if set(self.instance_links) != {
                 LwdLink(edge.id, cloud.id)
@@ -1241,7 +1241,7 @@ class LwdTopology:
 
         Device comm only; host comm returns None (no shared gloo world, the
         preloaded shim stays fully bypassed). Edge DPs reuse ranks within an
-        instance, and edge_share reuses them across instances; these shared
+        instance, and iaas reuses them across instances; these shared
         allocations appear once, using the primary edge's first DP. ``span``
         defaults to the DP's rank count; ``base`` defaults to
         ``LWD_GLOO_FIXPORT_BASE_DEFAULT`` plus the resolved spans of every
@@ -1255,7 +1255,7 @@ class LwdTopology:
             return None
         # Mirror _validate_ranks: one entry per independent edge allocation,
         # then every cloud DP. Use the same table for lookup and band offsets.
-        edges = self.edges[:1] if self.deployment.scene == "edge_share" else self.edges
+        edges = self.edges[:1] if self.deployment.scene == "iaas" else self.edges
         entries: list[tuple[int, int, int, LwdDP]] = [
             (edge.id, 0, edge.dp[0].dp_idx, edge.dp[0]) for edge in edges
         ]
@@ -1288,7 +1288,7 @@ class LwdTopology:
 
 
 # --------------------------------------------------------------------- #
-# Runtime topology update (host-comm edge_share elastic scale-out)       #
+# Runtime topology update (host-comm iaas elastic scale-out)       #
 # --------------------------------------------------------------------- #
 
 
@@ -1379,8 +1379,8 @@ def diff_topology(
     scene-specific instance ids, link completeness) already ran. The rules, in
     order:
 
-    * R0 the scene stays the same: ``edge_share`` (the single structural
-      exception) adds whole edge/cloud pairs; ``lwd_cluster`` (the one
+    * R0 the scene stays the same: ``iaas`` (the single structural
+      exception) adds whole edge/cloud pairs; ``maas`` (the one
       full-mesh family) adds either role, so only a scene flip is a plan
       change;
     * R1 global blocks are frozen (see ``_frozen_blocks``): they size the
@@ -1395,14 +1395,14 @@ def diff_topology(
       any existing instance (the old-branch ``control_url_map``
       exemption targeted a field this schema retired);
     * R3 links are addition-only: a swap of realized links is a change;
-    * R4 the addition shape is the family's: edge_share adds whole
+    * R4 the addition shape is the family's: iaas adds whole
       instance pairs and a new link may not cross old and new instances
       (one-to-one); the full-mesh family adds either role and the layout
       validation (full-mesh completeness) already pins the link set, so no
       shape-specific check is needed.
 
     Existing instance ids cannot be removed or changed. Host-comm
-    ``lwd_cluster`` additions may use any unused non-negative ids; other
+    ``maas`` additions may use any unused non-negative ids; other
     layouts retain their contiguous-id contract."""
     if old.digest == new.digest:
         return LwdTopologyIncrement((), (), (), new)
@@ -1461,7 +1461,7 @@ def diff_topology(
     added_links = sorted(new_links - old_links, key=link_key)
     new_edge_ids = tuple(sorted({instance.id for instance in new.edges} - old_edges))
     new_cloud_ids = tuple(sorted({instance.id for instance in new.clouds} - old_clouds))
-    if old.deployment.scene == "edge_share":
+    if old.deployment.scene == "iaas":
         for link in added_links:
             if (link.edge in old_edges) != (link.cloud in old_clouds):
                 return LwdTopologyUpdateRejected(
@@ -1473,7 +1473,7 @@ def diff_topology(
                 f"additions must be instance pairs: {len(new_edge_ids)} "
                 f"edge(s) vs {len(new_cloud_ids)} cloud(s)"
             )
-    # The full-mesh family (lwd_cluster) needs no shape-specific check:
+    # The full-mesh family (maas) needs no shape-specific check:
     # layout validation already enforces that every new edge links every
     # cloud and every new cloud is linked from every edge.
     connections: list[LwdDPConnection] = []
@@ -1481,7 +1481,7 @@ def diff_topology(
         # Filter by the link's cloud: in the full-mesh family a new cloud
         # means existing edges gain a connection to it, and `connections(
         # "edge", edge)` returns ALL of that edge's pairs — only the one to
-        # this link's cloud is new. In edge_share the filter is a no-op (a
+        # this link's cloud is new. In iaas the filter is a no-op (a
         # new edge's every connection is new).
         edge_conns = new.connections("edge", link.edge)
         connections.extend(

@@ -161,7 +161,7 @@ else:
     effective_links = tuple(instance_links)  # 不自动补充其他链接
 ```
 
-显式 links 仍需检查重复项、未知 edge/cloud ID 和对应 scene 约束。特别地，当前 `edge_share` 要求一对一连接；若要保留该约束，部署 `edge_share` 时必须显式配置一对一 links。其省略 links 后派生出的全互联将被 scene 校验拒绝，而不是偷偷改成一对一或放宽现有路由语义。本 DP 直连设计不扩展 `edge_share` 的全互联能力。
+显式 links 仍需检查重复项、未知 edge/cloud ID 和对应 scene 约束。特别地，当前 `iaas` 要求一对一连接；若要保留该约束，部署 `iaas` 时必须显式配置一对一 links。其省略 links 后派生出的全互联将被 scene 校验拒绝，而不是偷偷改成一对一或放宽现有路由语义。本 DP 直连设计不扩展 `iaas` 的全互联能力。
 
 ### 4.2 配置示例
 
@@ -203,7 +203,7 @@ clouds:
       - {dp_idx: 0, addr: 10.1.0.2, ctrl_port: 5550, coord_port: 8100, data_port: 5560}
       - {dp_idx: 1, addr: 10.1.0.2, ctrl_port: 5551, coord_port: 8101, data_port: 5561}
 
-# lwd_cluster 未配置 instance_links：
+# maas 未配置 instance_links：
 # 自动派生 edge0/1 × cloud0/1 的四条全互联实例连接。
 ```
 
@@ -217,7 +217,7 @@ clouds:
 2. `coord_url` 仅允许 HTTP/HTTPS，且必须包含可路由 host 和显式外部端口；外部端口可以与 `coord_port` 不同。多个 DP 共享同一 `coord_url` 时，必须确认网关能按 `cloud_id/dp_idx` 请求头确定性转发到对应 DP，配置加载不替网关校验该映射。
 3. 同一 `addr` 上，`coord_port` 不得重复，也不得与该 DP 或其他 DP 的 `ctrl_port/data_port` 冲突。
 4. 边启用 coordination 时，其每条有效 `instance_links`（显式配置或全互联派生）展开出的每个云 DP 必须具有完整 endpoint。
-5. 云 DP 数、边 DP 数和有效 `instance_links` 继续按现有场景规则校验，不放宽；缺省全互联派生不能绕过 `edge_share` 的一对一约束。
+5. 云 DP 数、边 DP 数和有效 `instance_links` 继续按现有场景规则校验，不放宽；缺省全互联派生不能绕过 `iaas` 的一对一约束。
 6. 所有实例使用同一拓扑 digest；digest 基于规范化后的有效连接表，attach 前端继续执行 digest 交叉校验。
 7. `placement_only=true`、原生 `enable_prefix_caching=false` 或请求显式 `skip_reading_prefix_cache` 均表示该请求不做 prefix 命中保障，仅允许走单 DP placement；只有实际启用 prefix 命中时才执行全候选并发，不得退化为单 DP probe。
 
@@ -247,14 +247,14 @@ clouds:
   → LwdCloudDpTarget 集合
 ```
 
-`edge_share` 共享物理引擎可以持有全部逻辑边的 endpoint 表，但每个请求必须使用其 `client_index` 对应的逻辑 `edge_id` 过滤，不能跨链接选云。
+`iaas` 共享物理引擎可以持有全部逻辑边的 endpoint 表，但每个请求必须使用其 `client_index` 对应的逻辑 `edge_id` 过滤，不能跨链接选云。
 
 **该逻辑身份必须贯穿 HTTP，而不只用于过滤候选：**
 
 - probe 批次、probe/activate 请求头、`X-Edge-Cloud-Edge-Id` 和响应校验均使用请求的逻辑 `edge_id`，与 Scheduler 的 `_lwd_edge_id_of(request)` 保持一致。
 - HTTP client 不得把物理引擎的 `lwd_config.instance_id` 固化为请求身份。client 可以按 `(cloud_id, dp_idx, block_size)` 复用连接配置，但每次 probe/activate 必须显式传入逻辑 `edge_id`。
 - 云侧 HTTP canonical request ID 使用该逻辑 `edge_id` 包装，必须与后续 ZMQ 数据面 `wrap_req_id(peer.instance_id, request_id)` 得到同一命名空间。
-- `edge_share` 下不同 `client_index` 的相同外部 request ID 是两个不同请求，不得共享 probe future、usage future 或 reservation key。
+- `iaas` 下不同 `client_index` 的相同外部 request ID 是两个不同请求，不得共享 probe future、usage future 或 reservation key。
 
 ### 5.3 一个请求的完整 probe 批次
 
@@ -558,10 +558,10 @@ next() -> LwdCloudDpTarget | None
 
 | 场景 | HTTP 监听数 | 单请求候选集 | 关键约束 |
 | --- | ---: | --- | --- |
-| `lwd_cluster` 单边单云 | D | 本云 D 个 DP | DP=1 退化为一个监听、一个 probe；关闭 coordination 时原生 nonce/READY 路径不变 |
-| `edge_share` 多实例、共享边引擎 | 所有云 `ΣD` | 每个逻辑边仅看到一对一链接云的 D 个 DP | 物理引擎可见全部地址，但请求按 `client_index → edge_id → instance_links` 过滤，不能跨逻辑边路由 |
-| `lwd_cluster` 云侧复用（共享云形态） | D | 每个边看到同一云的 D 个 DP | 不多套监听；多个边共享相同 DP listener，probe key 和 canonical request ID 防止串边 |
-| `lwd_cluster` 多边多云 | 所有云 `ΣD` | 全互联时每个边看到全部 `ΣD` 个 DP | 两云 DP=2 即四个监听、每边四个并发候选；健康与失败按 DP 隔离 |
+| `maas` 单边单云 | D | 本云 D 个 DP | DP=1 退化为一个监听、一个 probe；关闭 coordination 时原生 nonce/READY 路径不变 |
+| `iaas` 多实例、共享边引擎 | 所有云 `ΣD` | 每个逻辑边仅看到一对一链接云的 D 个 DP | 物理引擎可见全部地址，但请求按 `client_index → edge_id → instance_links` 过滤，不能跨逻辑边路由 |
+| `maas` 云侧复用（共享云形态） | D | 每个边看到同一云的 D 个 DP | 不多套监听；多个边共享相同 DP listener，probe key 和 canonical request ID 防止串边 |
+| `maas` 多边多云 | 所有云 `ΣD` | 全互联时每个边看到全部 `ΣD` 个 DP | 两云 DP=2 即四个监听、每边四个并发候选；健康与失败按 DP 隔离 |
 
 对于所有场景：
 
@@ -631,7 +631,7 @@ prefix probe HTTP 请求数从当前“选中一云后的 D 次内部命令”�
 1. 为每云 DP 分配唯一 `coord_port`。
 2. 将原边侧实例 URL 拆成每云 DP 的 `coord_url`，或使用拓扑自动派生。
 3. 删除边云旧实例级 URL 和云 `listen_port`。
-4. 标准全互联部署删除手工 `instance_links`，由拓扑按 `edges × clouds` 派生；需要稀疏连接或当前一对一 `edge_share` 时保留显式 links。
+4. 标准全互联部署删除手工 `instance_links`，由拓扑按 `edges × clouds` 派生；需要稀疏连接或当前一对一 `iaas` 时保留显式 links。
 5. 全量生成并校验新拓扑，所有实例和 attach 前端使用同一版本。
 6. 先启动全部云 DP 监听并确认 ready，再启动/切换边侧新请求流量。
 7. 不支持新旧边云混跑；升级按同一拓扑整体切换，不做滚动协议兼容承诺。
@@ -685,10 +685,10 @@ prefix probe HTTP 请求数从当前“选中一云后的 D 次内部命令”�
 
 - 四种场景 DP=1/2 的 endpoint 和候选展开。
 - 缺省 `instance_links` 时按 ID 顺序派生确定性全互联；显式配置时不补链，重复项和未知实例 ID 报错。
-- `edge_share` 显式一对一 links 正常通过；其缺省全互联在现有一对一约束下明确报错。
+- `iaas` 显式一对一 links 正常通过；其缺省全互联在现有一对一约束下明确报错。
 - 同机多 DP 端口冲突、跨端口类型冲突、非法 URL、缺失 DP endpoint。
-- `edge_share` 只派生一对一链接候选。
-- `lwd_cluster` 共享云形态：多边共享同一 DP endpoint，但请求身份不同。
+- `iaas` 只派生一对一链接候选。
+- `maas` 共享云形态：多边共享同一 DP endpoint，但请求身份不同。
 - 旧字段明确报错，不静默回退。
 - 拓扑生成器产生完整且无冲突的新配置。
 
@@ -697,7 +697,7 @@ prefix probe HTTP 请求数从当前“选中一云后的 D 次内部命令”�
 - N 个 listener 分别只命中自己的 command queue。
 - 多 listener 共用一个 Bridge/event dispatcher，无事件竞争。
 - 同 request ID 并发到多个 DP 时 probe future 不互相 supersede。
-- 不同边相同 request ID 不串 probe、usage 或 reservation；`edge_share` 下 HTTP header 使用请求的逻辑 `edge_id`，并与 ZMQ canonical ID 完全一致。
+- 不同边相同 request ID 不串 probe、usage 或 reservation；`iaas` 下 HTTP header 使用请求的逻辑 `edge_id`，并与 ZMQ canonical ID 完全一致。
 - 候选 probe 不创建 usage future、不 reserve、不残留长流。
 - 仅赢家 activate 创建 usage；activate 后才允许 RequestNotify。
 - 单 listener bind 失败使整云启动失败。
@@ -720,9 +720,9 @@ prefix probe HTTP 请求数从当前“选中一云后的 D 次内部命令”�
 | 场景 | 必测项 |
 | --- | --- |
 | 单边单云 DP=1/2 | 基线精度、prefix 最优命中、长序列、背压、早收、抢占 |
-| 多实例/edge_share | 多前端注册、逻辑边候选隔离、client_index 输出归组 |
-| 云侧复用/lwd_cluster 共享云形态 | 同 request ID、跨边 prefix、usage 归属、混合 batch DOWN 隔离 |
-| 多边多云/lwd_cluster | 每边四候选、跨云最优命中、单 DP 故障、慢 DP、全连接矩阵 |
+| 多实例/iaas | 多前端注册、逻辑边候选隔离、client_index 输出归组 |
+| 云侧复用/maas 共享云形态 | 同 request ID、跨边 prefix、usage 归属、混合 batch DOWN 隔离 |
+| 多边多云/maas | 每边四候选、跨云最优命中、单 DP 故障、慢 DP、全连接矩阵 |
 
 补充异常与长稳：
 

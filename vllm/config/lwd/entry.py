@@ -95,9 +95,9 @@ class LwdConfig:
 
     @property
     def connections(self) -> tuple[LwdDPConnection, ...]:
-        # A shared edge engine exists only in static edge_share: its primary is
+        # A shared edge engine exists only in static iaas: its primary is
         # edge 0 and it owns every logical edge -> cloud connection. Dynamic
-        # edge_share and all other scenes use independent named edge engines.
+        # iaas and all other scenes use independent named edge engines.
         return tuple(
             connection
             for identity in self.topology.engine_members(self.role, self.instance_id)

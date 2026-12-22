@@ -16,7 +16,7 @@
 ```yaml
 # 边侧节点
 deployment:
-  scene: lwd_cluster
+  scene: maas
   dynamic_membership: true
   data_plane_comm: host
   data_plane_host:
@@ -44,7 +44,7 @@ dp:
 
 # 云侧节点
 deployment:
-  scene: lwd_cluster
+  scene: maas
   dynamic_membership: true
   data_plane_comm: host
   data_plane_host:

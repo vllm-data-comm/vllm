@@ -72,7 +72,7 @@ def _topology(
 def test_single_pair_groups_each_side_and_pairs_the_first_ranks() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0, 1]], cloud=False)],
             [_instance(0, [[2, 3, 4, 5]], cloud=True)],
             [(0, 0)],
@@ -99,7 +99,7 @@ def test_single_pair_groups_each_side_and_pairs_the_first_ranks() -> None:
 def test_single_pair_multi_dp_serves_every_cloud_dp_from_one_edge() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0], [0]], cloud=False)],
             [_instance(0, [[1, 2], [3, 4]], cloud=True)],
             [(0, 0)],
@@ -129,10 +129,10 @@ def test_single_pair_multi_dp_serves_every_cloud_dp_from_one_edge() -> None:
     assert spec.channel_endpoints_of(2) == ()
 
 
-def test_edge_share_serves_each_cloud_from_the_shared_edge_rank() -> None:
+def test_iaas_serves_each_cloud_from_the_shared_edge_rank() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "edge_share",
+            "iaas",
             [
                 _instance(0, [[0]], cloud=False, addr="10.0.0.1"),
                 _instance(1, [[0]], cloud=False, addr="10.0.0.1"),
@@ -167,7 +167,7 @@ def test_edge_share_serves_each_cloud_from_the_shared_edge_rank() -> None:
 def test_full_mesh_cluster_connects_every_edge_to_every_cloud() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [
                 _instance(0, [[0]], cloud=False, coordination=True),
                 _instance(1, [[1]], cloud=False, coordination=True),
@@ -202,7 +202,7 @@ def test_full_mesh_cluster_connects_every_edge_to_every_cloud() -> None:
 def test_rank_outside_the_world_has_no_tp_group() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0]], cloud=False)],
             [_instance(0, [[1]], cloud=True)],
             [(0, 0)],
@@ -221,7 +221,7 @@ def _with_pcp(instance: dict[str, Any], pcp_size: int) -> dict[str, Any]:
 def test_cloud_pcp_grid_splits_each_dp_into_tp_rows_and_pcp_columns() -> None:
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0, 1]], cloud=False)],
             [_with_pcp(_instance(0, [[2, 3, 4, 5]], cloud=True), 2)],
             [(0, 0)],
@@ -246,7 +246,7 @@ def test_pcp_keeps_co_located_dp_groups_by_grid_position() -> None:
     cloud = _with_pcp(_instance(0, [[1, 2, 3, 4], [5, 6, 7, 8]], cloud=True), 2)
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0], [0]], cloud=False)],
             [cloud],
             [(0, 0)],
@@ -272,7 +272,7 @@ def test_pcp_ranks_of_one_tp_position_share_one_engram_table() -> None:
     hold the same shard, so they map one host table instead of one each."""
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0]], cloud=False)],
             [_with_pcp(_instance(0, [[1, 2, 3, 4]], cloud=True), 2)],
             [(0, 0)],
@@ -288,7 +288,7 @@ def test_engram_groups_stay_per_grid_position_without_pcp() -> None:
     of one grid position, and singletons on a host with one DP."""
     two_replicas = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0], [0]], cloud=False)],
             [_instance(0, [[1, 2, 3, 4], [5, 6, 7, 8]], cloud=True)],
             [(0, 0)],
@@ -296,7 +296,7 @@ def test_engram_groups_stay_per_grid_position_without_pcp() -> None:
     )
     one_replica = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0]], cloud=False)],
             [_instance(0, [[1, 2]], cloud=True)],
             [(0, 0)],
@@ -321,7 +321,7 @@ def test_pcp_engram_groups_do_not_cross_hosts() -> None:
 
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [_instance(0, [[0], [0]], cloud=False)],
             [cloud],
             [(0, 0)],
@@ -337,7 +337,7 @@ def test_every_edge_connection_lands_on_the_cloud_leader() -> None:
     the DP whatever the edge id; it used to rotate by edge id."""
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [
                 _instance(0, [[0]], cloud=False, coordination=True),
                 _instance(1, [[1]], cloud=False, coordination=True),
@@ -359,7 +359,7 @@ def test_two_edges_of_a_pcp_cloud_dp_both_land_on_its_leader() -> None:
     of both connections are fanned out from that same rank."""
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [
                 _instance(0, [[0]], cloud=False, coordination=True),
                 _instance(1, [[1]], cloud=False, coordination=True),
@@ -387,7 +387,7 @@ def test_full_mesh_with_pcp_on_every_cloud_keeps_one_grid_per_cloud_dp() -> None
     shared world, and every connection ends on the leader of its own cloud DP."""
     spec = LwdParallelGroupsSpec.from_topology(
         _topology(
-            "lwd_cluster",
+            "maas",
             [
                 _instance(0, [[0]], cloud=False, coordination=True),
                 _instance(1, [[1]], cloud=False, coordination=True),
@@ -430,7 +430,7 @@ def _pcp_device_config(
     if topology_pcp != 1:
         _with_pcp(cloud, topology_pcp)
     topology = _topology(
-        "lwd_cluster", [_instance(0, [[0]], cloud=False)], [cloud], [(0, 0)]
+        "maas", [_instance(0, [[0]], cloud=False)], [cloud], [(0, 0)]
     )
     return SimpleNamespace(
         lwd_config=LwdConfig.from_topology("device_topology.yaml", role, 0, topology),
@@ -475,7 +475,7 @@ def test_config_check_compares_a_cloud_launch_with_its_own_pcp_size() -> None:
     """Two clouds may declare different PCP sizes; a launch is checked against
     the grid of the cloud instance it starts, not against another one's."""
     topology = _topology(
-        "lwd_cluster",
+        "maas",
         [_instance(0, [[0]], cloud=False, coordination=True)],
         [
             _with_pcp(_instance(0, [[1, 2, 3, 4]], cloud=True, coordination=True), 4),
@@ -567,7 +567,7 @@ def _host_config(
     topology = LwdTopology.from_dict(
         {
             "deployment": {
-                "scene": "lwd_cluster",
+                "scene": "maas",
                 "edges_num": 1,
                 "clouds_num": 1,
                 "data_plane_comm": "host",
@@ -617,7 +617,7 @@ def _host_config(
 def _device_config(role: str, *, dp_count: int, dp_size: int) -> Any:
     """Device layout of one edge and one cloud: shared world, per-DP ranks."""
     topology = _topology(
-        "lwd_cluster",
+        "maas",
         [_instance(0, [[0]] * dp_count, cloud=False)],
         [_instance(0, [[index + 1] for index in range(dp_count)], cloud=True)],
         [(0, 0)],

@@ -3,7 +3,7 @@
 """Increment-contract unit tests of the runtime topology update.
 
 Every accepted update must be a pure addition in its scene's shape —
-edge_share grows by instance pairs, lwd_cluster by edges or clouds; everything
+iaas grows by instance pairs, maas by edges or clouds; everything
 else is rejected with a reason that names the broken rule and the exact
 field. The engine never sees a partial update: the caller parses with
 the standard validation first, so count consistency, port uniqueness
@@ -24,11 +24,11 @@ from lwd_config_under_test import (
 
 
 def _payload(instances: int) -> dict[str, Any]:
-    """An N-pair edge_share host-comm topology; instance i carries its own
+    """An N-pair iaas host-comm topology; instance i carries its own
     cloud ports so modifications are easy to spot in rejection reasons."""
     return {
         "deployment": {
-            "scene": "edge_share",
+            "scene": "iaas",
             "edges_num": instances,
             "clouds_num": instances,
             "data_plane_comm": "host",
@@ -98,7 +98,7 @@ def test_adding_two_pairs_at_once_is_accepted() -> None:
 
 def test_scene_change_is_rejected() -> None:
     new = _payload(1)
-    new["deployment"]["scene"] = "lwd_cluster"
+    new["deployment"]["scene"] = "maas"
     assert "scene changed" in _rejected(_payload(1), new)
 
 
@@ -226,16 +226,16 @@ def test_frontend_digest_tracks_the_frozen_blocks() -> None:
 
 
 # --------------------------------------------------------------------- #
-# lwd_cluster, shared-cloud shape: additions may be edges or clouds      #
+# maas, shared-cloud shape: additions may be edges or clouds      #
 # --------------------------------------------------------------------- #
 
 
 def _shared_cloud_payload(edges: int) -> dict[str, Any]:
-    """An N-edge, one-cloud lwd_cluster host topology (coordination is
+    """An N-edge, one-cloud maas host topology (coordination is
     required on every instance once more than one instance exists)."""
     return {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": 1,
             "data_plane_comm": "host",
@@ -278,7 +278,7 @@ def _shared_cloud_payload(edges: int) -> dict[str, Any]:
 
 def test_shared_cloud_adds_edges_to_the_existing_cloud() -> None:
     """The shared-cloud shape: a new edge only, linked to the SAME existing
-    cloud — exactly the crossing edge_share forbids. The increment's
+    cloud — exactly the crossing iaas forbids. The increment's
     connections are the new edge's zipped DP pairs against cloud 0."""
     new = LwdTopology.from_dict(_shared_cloud_payload(2))
     verdict = diff_topology(LwdTopology.from_dict(_shared_cloud_payload(1)), new)

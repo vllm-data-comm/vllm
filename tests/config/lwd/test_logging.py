@@ -121,7 +121,7 @@ def test_log_includes_multi_instance_api_endpoint(
 
 def _host_topology_file(directory: Path) -> Path:
     """Write a host-comm layout: no ranks, no hccl_world_size, data_port per DP."""
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+    raw = topology_payload("s2_iaas_2dp.yaml")
     deployment = raw["deployment"]
     deployment["data_plane_comm"] = "host"
     deployment["data_plane_host"] = {"up_buffer_size": 64, "down_buffer_size": 32}
@@ -170,7 +170,7 @@ def test_log_shows_device_comm_as_unmarked(
     """Device (HCCL) comm keeps the historical behaviour: nothing is marked."""
     config = LwdConfig.from_dict(
         {
-            "path": str(lwd_yaml_dir / "s2_edge_share_2dp.yaml"),
+            "path": str(lwd_yaml_dir / "s2_iaas_2dp.yaml"),
             "role": "edge",
             "instance_id": 1,
         }

@@ -308,13 +308,13 @@ def test_registration_rejects_a_listen_port_inside_the_band() -> None:
     assert _handle(server, _attach_message(pid=111))["type"] == "LWD_FRONTEND_ACCEPT"
 
 
-def _one_pair_edge_share_yaml(
+def _one_pair_iaas_yaml(
     path: Any, *, host_comm: bool, api: dict[str, str] | None = None
 ) -> None:
-    """A single-pair edge_share topology; device comm adds the rank
+    """A single-pair iaas topology; device comm adds the rank
     allocations host comm does not use."""
     deployment: dict[str, Any] = {
-        "scene": "edge_share",
+        "scene": "iaas",
         "edges_num": 1,
         "clouds_num": 1,
     }
@@ -361,8 +361,8 @@ def test_one_frontend_primary_flags_the_multi_server_path_by_comm(
     registration server is the only thing that ever binds the
     api.rpc_port endpoint). Device comm keeps the plan count and the
     native single-server path."""
-    yaml_path = tmp_path / "edge_share.yaml"
-    _one_pair_edge_share_yaml(
+    yaml_path = tmp_path / "iaas.yaml"
+    _one_pair_iaas_yaml(
         yaml_path,
         host_comm=host_comm,
         api={"rpc_port": "135.150.2.2:23657"},
@@ -384,7 +384,7 @@ def test_one_frontend_primary_flags_the_multi_server_path_by_comm(
         # The registration authority re-resolves the plan AFTER the
         # dispatch set the capacity value; that re-resolve must accept
         # the programmatic count (the regression: "--api-server-count
-        # (8) must equal the edge_share frontend count (1)").
+        # (8) must equal the iaas frontend count (1)").
         replan = resolve_attach_plan(args)
         assert replan is not None and replan.client_count == 1
     # A genuinely user-passed wrong count still fails fast.

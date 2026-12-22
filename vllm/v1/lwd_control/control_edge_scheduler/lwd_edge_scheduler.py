@@ -146,8 +146,8 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         lwd_config = self.vllm_config.lwd_config
         assert lwd_config is not None
         self._lwd_instance_id = lwd_instance_identity(lwd_config, 0)
-        self._lwd_edge_share = (
-            lwd_config.topology.deployment.scene == "edge_share"
+        self._lwd_iaas = (
+            lwd_config.topology.deployment.scene == "iaas"
             and not lwd_config.topology.dynamic_membership
         )
         connections = tuple(sorted(c.connection_id for c in lwd_config.connections))
@@ -301,11 +301,11 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         return self._lwd_route.get(request_id)
 
     def _lwd_edge_id_of(self, request: Request) -> int | str:
-        """Logical edge id owning the request. In static edge_share the shared
+        """Logical edge id owning the request. In static iaas the shared
         edge engine serves every logical frontend, whose identity is the attach
         client_index; a standalone edge process owns exactly its instance_id,
         which is its name in dynamic membership."""
-        if self._lwd_edge_share:
+        if self._lwd_iaas:
             return request.client_index
         return self._lwd_instance_id
 
@@ -349,7 +349,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
     ) -> LwdConnectionId:
         """Pick and pin the target connection for the requesting edge. Only
         connections originating at edge_id are candidates (the shared
-        edge_share engine would otherwise balance every logical edge's
+        iaas engine would otherwise balance every logical edge's
         request across every cloud); a healthy preferred route wins when
         supplied, otherwise ordered round-robin decides."""
         accounts = self._lwd_accounts

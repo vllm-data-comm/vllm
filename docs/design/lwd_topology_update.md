@@ -1,7 +1,7 @@
 # LWD Runtime Topology Update — Increment Contract (item 1)
 
-> Elastic scale-out of the host-RoCE scenes — `edge_share` and the
-> `lwd_cluster` full-mesh family — reviewed item by item. This document fixes the **increment comparison contract** — the
+> Elastic scale-out of the host-RoCE scenes — `iaas` and the
+> `maas` full-mesh family — reviewed item by item. This document fixes the **increment comparison contract** — the
 > foundation of Phase A (detect). Later items (trigger method, control-plane
 > link addition, data-plane incremental assembly, digest split) extend this
 > document as they are approved.
@@ -12,7 +12,7 @@
 ## 1. Scope and design principle
 
 * **Scope (v1)**: running engines with `data_plane_comm: host` in
-  `edge_share` and in `lwd_cluster` — the one full-mesh family, whose
+  `iaas` and in `maas` — the one full-mesh family, whose
   shape (one-edge-one-cloud, N edges × 1 cloud, N × M) follows the
   instance lists, not the label. The HCCL (device-comm)
   path is untouched: the watch is gated on host comm plus the scene/role
@@ -32,14 +32,14 @@ and no separate database:
 
 * **Who polls (2026-11-19: lifted to the shared base, role-aware)**:
   `LwdBaseEngineCore` starts the watch after a successful assembly when
-  `_lwd_topology_watch_enabled()`: the edge engine in `edge_share`
+  `_lwd_topology_watch_enabled()`: the edge engine in `iaas`
   (clouds join the running shared engine) and **both roles** in
-  `lwd_cluster` (each engine applies only its own instance's
+  `maas` (each engine applies only its own instance's
   connections — in the shared-cloud shape the running cloud adopts
   the new edges; from one-edge-one-cloud either direction grows and
-  the surviving side is the adopter). The other side of `edge_share`
+  the surviving side is the adopter). The other side of `iaas`
   starts fresh with the grown yaml and needs no watch; in
-  `lwd_cluster` a just-added instance watches too, ready for the next
+  `maas` a just-added instance watches too, ready for the next
   increment. Device comm never watches — the HCCL
   path is untouched.
 * **How**: a daemon thread (`lwd-topology-watch`, cadence
@@ -135,9 +135,9 @@ timers, no new channel.
 The queue layer is already lazy: `LwdDataPlane._submit` materializes a
 queue on first submit per `(connection, channel, op)` and the host queue
 resolves its UCX IO by connection — so item 8 (transfer queues) needs
-no work. In `edge_share`, the added cloud is a fresh process reading the
+no work. In `iaas`, the added cloud is a fresh process reading the
 updated yaml, so its listener, tokens and hint MQs exist from its own
-init. A running cloud in `lwd_cluster` — the adopter of any
+init. A running cloud in `maas` — the adopter of any
 cloud-side increment, whatever the shape — instead needs the worker
 RPC and MQ additions in C-2..C-4
 below.
@@ -231,7 +231,7 @@ the `edges_num`/`clouds_num` declarations) — while the full
 ## 6. Shared-cloud scale-out plan (2026-11-19 re-analysis)
 
 The elastic chain above grew the shared EDGE. Its mirror is the
-full-mesh family's shared-cloud shape (`lwd_cluster`, N edges × 1
+full-mesh family's shared-cloud shape (`maas`, N edges × 1
 cloud): the running shared CLOUD grows by edges. Re-analysis against this repo
 (kill corrected item by item — the old session's three: listener token
 registration is already supported by the locked `_routes` on
@@ -239,11 +239,11 @@ registration is already supported by the locked `_routes` on
 synchronously); `expected_edge_ids` is real but shrinks to an atomic
 superset swap; the topology digest does not exist in the edge→cloud
 join path at all — the frontend-attach digest is the only one, and
-full-mesh edges do not attach (attach is `edge_share`-only):
+full-mesh edges do not attach (attach is `iaas`-only):
 
 * **C-1 (this change)**: the scene-parameterized contract + the watch
   lifted to `LwdBaseEngineCore` with the role-aware gate. The cloud
-  engine detects `lwd_cluster` increments affecting its own instance —
+  engine detects `maas` increments affecting its own instance —
   edges only, links to the existing cloud, in the shared-cloud shape;
   its apply hook runs C-2..C-4 below.
 * **C-2**: `LwdCloudControlPlane.allow_edge(edge_id)` — an atomic
@@ -305,7 +305,7 @@ later increment to retry.
 
 **C-4 detail (2026-11-19)**: the hint/done MQ pair for a late edge —
 the ONE genuinely new mechanism of the cloud-side adoption chain (in
-`edge_share`, a new cloud is a fresh process whose MQs exist from its
+`iaas`, a new cloud is a fresh process whose MQs exist from its
 own init):
 
 * **Engine** (`_lwd_wire_runtime_hint_mq`): `create_hint_mq`,
@@ -326,15 +326,15 @@ own init):
   in C, a Python-level iteration would raise). This also closes the
   latent P1-family risk for the STARTUP connections' dict.
 
-Acceptance: a 1-edge `lwd_cluster` deployment (one edge, one cloud)
+Acceptance: a 1-edge `maas` deployment (one edge, one cloud)
 running → grow the cloud host's yaml to
 2 edges → launch edge 1 → the cloud's watch fires, the edge registers,
 its UCX pair builds on the shared listener → requests through edge 1
 serve, edge 0 never drops.
 
-**lwd_cluster routing detail (2026-11-19)**: the above chains grow the
+**maas routing detail (2026-11-19)**: the above chains grow the
 LINK; this piece grows the probe TARGETING, without which a grown
-lwd_cluster serves on both clouds but routes every request to the
+maas serves on both clouds but routes every request to the
 startup cloud. The edge probe manager's connection/URL map and health
 rotation were frozen at startup. The current direct-DP coordination
 schema stores each target URL on the cloud DP itself; the retired
@@ -360,18 +360,18 @@ is connection-grained:
   failures → cooldown → recovery under the tracker's existing semantics.
 
 The same increment-apply filter was made scene-aware: only
-lwd_cluster filters per instance (`connection.edge_id !=
-instance_id`); edge_share's shared engine must NOT filter — its
+maas filters per instance (`connection.edge_id !=
+instance_id`); iaas's shared engine must NOT filter — its
 startup `lwd_config.connections` cannot contain the logical edges the
 increment adds (the startup topology remains the diff baseline and never
 advances), so a snapshot-based filter dropped exactly the connections
 the scale-out was supposed to add. The filter is symmetric — the cloud
 side's `cloud_id == instance_id` was already correct — and covers
-every `lwd_cluster` shape; in the full-mesh family both roles watch,
+every `maas` shape; in the full-mesh family both roles watch,
 so an edge sees its own cloud additions through the same instance
 filter.
 
-Acceptance: 2-edge 1-cloud lwd_cluster running → grow to 2 clouds →
+Acceptance: 2-edge 1-cloud maas running → grow to 2 clouds →
 launch cloud 1 → each edge's watch fires, the control plane and data
 plane build, and the probe rotation widens to cloud 1 → requests
 spread over both clouds (round-robin preference via probe completions;
@@ -394,8 +394,8 @@ into it.
 ## 7. Processing order (caller flow, Phase A)
 
 ```text
-trigger (host comm; the edge engine in edge_share, both roles in
-         lwd_cluster)
+trigger (host comm; the edge engine in iaas, both roles in
+         maas)
 → LwdTopology.from_file(path)   # parse + the FULL standard validation
                                   # (scene shape, port uniqueness, count
                                   # consistency, contiguous ids, link
@@ -414,14 +414,14 @@ messages.
 
 | Rule | Content | Why |
 | --- | --- | --- |
-| R0 | the scene stays the same. `edge_share` and `lwd_cluster` — the one full-mesh family covering one-edge-one-cloud, shared-cloud (N edges × 1 cloud) and many-by-many — both have runtime-update semantics; a scene flip is refused with `scene changed: X -> Y; restart the engine to change its plan` | a one-edge-one-cloud file is shape-valid under BOTH scenes, so the scene must be compared explicitly |
+| R0 | the scene stays the same. `iaas` and `maas` — the one full-mesh family covering one-edge-one-cloud, shared-cloud (N edges × 1 cloud) and many-by-many — both have runtime-update semantics; a scene flip is refused with `scene changed: X -> Y; restart the engine to change its plan` | a one-edge-one-cloud file is shape-valid under BOTH scenes, so the scene must be compared explicitly |
 | R1 | global blocks frozen: `deployment` (minus `edges_num`/`clouds_num`, which follow the added instances), `feature_ctrl`, `control_plane`. **`qos` is exempt by deployment guarantee, not by code** (2026-11-18 review decision) | they size the realized pools (`up_buffer_size`), seed channel scrambling (`feature_ctrl.scramble`) and configure the control plane — none can be applied retroactively |
 | R2 | every realized instance survives byte-identical — dp list and coordination block included, with **no exemption**. The old `control_url_map` exemption is retired: that field is rejected at parse time, and a new cloud carries its own `coord_url` / `coord_port`, so adding it requires no edit to an existing edge | pins every realized connection; rules out shrink and mid-flight renumbering |
 | R3 | links are addition-only | a swap of realized links is a change |
-| R4 | the addition shape is the scene's: **edge_share** adds whole instance pairs (2026-11-18 review decision) and a new link may not cross old and new instances (one-to-one); **lwd_cluster** adds either role — edge and/or cloud — from any starting shape (one-edge-one-cloud grows to 2E1C or 1E2C alike) and relies on standard full-mesh validation | each scene's "who joins the running process" differs; edge_share needs the pointed no-cross check, the full-mesh family needs none beyond standard validation |
+| R4 | the addition shape is the scene's: **iaas** adds whole instance pairs (2026-11-18 review decision) and a new link may not cross old and new instances (one-to-one); **maas** adds either role — edge and/or cloud — from any starting shape (one-edge-one-cloud grows to 2E1C or 1E2C alike) and relies on standard full-mesh validation | each scene's "who joins the running process" differs; iaas needs the pointed no-cross check, the full-mesh family needs none beyond standard validation |
 
 Existing instance IDs are addition-only: realized instances cannot be removed or
-renumbered. In host-comm `lwd_cluster`, additions may use any unused
+renumbered. In host-comm `maas`, additions may use any unused
 non-negative ID, including one smaller than every existing ID. Other layouts
 retain the zero-based contiguous instance-ID contract.
 
@@ -467,7 +467,7 @@ touched but its semantics did not change; the digest fast path catches it).
 Pattern `[LWD] topology update rejected: <rule>: <detail>`:
 
 ```text
-scene changed: edge_share -> lwd_cluster; restart the engine to change its plan
+scene changed: iaas -> maas; restart the engine to change its plan
 global block changed: deployment.api_bind_base_port: 61000 -> 62000
 global block changed: feature_ctrl.enable_early_recv: False -> True
 existing instance modified: cloud 0.dp[0].ctrl_port: 5550 -> 5599
@@ -480,7 +480,7 @@ new link crosses old and new instances: edge 2 - cloud 0
 ## 12. Tests
 
 `tests/config/lwd/test_topology_update.py` — no-op (digest fast
-path, deepcopy), edge_share pair additions, shared-cloud edge additions
+path, deepcopy), iaas pair additions, shared-cloud edge additions
 (including one-edge-one-cloud growing to 2E1C), scene change
 rejection, frozen deployment / feature_ctrl, qos exemption,
 strict R2 with no retired-field exemption, existing instance and
@@ -490,7 +490,7 @@ frontend digest stability, and parse-before-diff ordering.
 
 `tests/v1/lwd_control/test_lwd_topology_watch.py` — the shared-edge watch
 chain (detect/apply/replay/refusal/gate/watcher-thread/role-gate), the
-cloud's allowlist+collective_rpc apply, and the lwd_cluster scale-out
+cloud's allowlist+collective_rpc apply, and the maas scale-out
 probe registration (string-keyed yaml payloads; the recording planes
 subclass the real control-plane classes because both apply hooks assert
 the plane type). `test_lwd_cloud_health.py` — the rotation's runtime

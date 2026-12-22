@@ -34,7 +34,7 @@ def local_payload(role: str) -> dict[str, Any]:
     cloud = role == "cloud"
     return {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "dynamic_membership": True,
             "data_plane_comm": "host",
             "data_plane_host": {"deployment": "in_process"},
@@ -133,9 +133,9 @@ def test_dynamic_edge_discovers_cloud_instead_of_copying_dp_inventory() -> None:
 
 
 @pytest.mark.parametrize("role", ["edge", "cloud"])
-def test_dynamic_edge_share_loads_only_the_local_instance(role: str) -> None:
+def test_dynamic_iaas_loads_only_the_local_instance(role: str) -> None:
     raw = local_payload(role)
-    raw["deployment"]["scene"] = "edge_share"
+    raw["deployment"]["scene"] = "iaas"
 
     topology = LwdTopology.from_dict(raw)
     config = LwdConfig.from_topology("node.yaml", role, 0, topology)

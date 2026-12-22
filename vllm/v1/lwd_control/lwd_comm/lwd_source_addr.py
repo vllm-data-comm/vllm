@@ -29,7 +29,7 @@ behavior (OS routing decides).
 
 Scope note (deliberate): ``coordination.source_ip`` is NOT consulted
 here. That knob belongs to the prefix-cache coordination subsystem
-(LwdCoordination, "embedded per instance for lwd_cluster") and binds the
+(LwdCoordination, "embedded per instance for maas") and binds the
 edge's coordination HTTP pool (aiohttp local_addr) that serves probes,
 usage drains and the gateway client — a channel that may deliberately
 ride a different network. Keep the two domains separate.

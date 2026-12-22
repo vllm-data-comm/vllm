@@ -19,12 +19,12 @@ def test_original_eight_layouts_keep_rank_and_link_contract(name: str) -> None:
     expected = {
         "s1_pair_1dp.yaml": (9, 1),
         "s1_pair_2dp.yaml": (9, 1),
-        "s2_edge_share_1dp.yaml": (17, 2),
-        "s2_edge_share_2dp.yaml": (17, 2),
+        "s2_iaas_1dp.yaml": (17, 2),
+        "s2_iaas_2dp.yaml": (17, 2),
         "s3_shared_cloud_1dp.yaml": (10, 2),
         "s3_shared_cloud_2dp.yaml": (10, 2),
-        "s4_lwd_cluster_1dp.yaml": (18, 4),
-        "s4_lwd_cluster_2dp.yaml": (18, 4),
+        "s4_maas_1dp.yaml": (18, 4),
+        "s4_maas_2dp.yaml": (18, 4),
     }
     world, links = expected[name]
     assert topology.deployment.hccl_world_size == world
@@ -51,13 +51,13 @@ def test_colocated_edges_keep_distinct_ranks_and_share_cloud(dp_count: int) -> N
         ] == [0] * dp_count
 
 
-def minimal_edge_share_payload() -> dict:
-    """One-pair edge_share in host comm: the degenerate form of the
+def minimal_iaas_payload() -> dict:
+    """One-pair iaas in host comm: the degenerate form of the
     shared-edge pipeline, so a deployment can verify the whole attach
     machinery with a single instance and grow by extending the plan."""
     return {
         "deployment": {
-            "scene": "edge_share",
+            "scene": "iaas",
             "edges_num": 1,
             "clouds_num": 1,
             "data_plane_comm": "host",
@@ -84,31 +84,31 @@ def minimal_edge_share_payload() -> dict:
     }
 
 
-def test_single_pair_edge_share_is_the_degenerate_pipeline_form() -> None:
-    topology = LwdTopology.from_dict(minimal_edge_share_payload())
-    assert topology.deployment.scene == "edge_share"
+def test_single_pair_iaas_is_the_degenerate_pipeline_form() -> None:
+    topology = LwdTopology.from_dict(minimal_iaas_payload())
+    assert topology.deployment.scene == "iaas"
     (connection,) = topology.connections("edge", 0)
     assert connection.connection_id == LwdConnectionId(0, 0, 0)
     # The cloud sees the same single connection from its own side.
     assert topology.connections("cloud", 0) == (connection,)
 
 
-def test_edge_share_still_requires_equal_instance_counts() -> None:
-    raw = minimal_edge_share_payload()
+def test_iaas_still_requires_equal_instance_counts() -> None:
+    raw = minimal_iaas_payload()
     raw["deployment"]["edges_num"] = 2
     raw["edges"].append({"id": 1, "dp": [{"dp_idx": 0, "addr": "135.150.2.2"}]})
     with pytest.raises(ValueError, match="equal edge/cloud instance IDs"):
         LwdTopology.from_dict(raw)
 
 
-def test_single_edge_lwd_cluster_is_the_degenerate_full_mesh_form() -> None:
+def test_single_edge_maas_is_the_degenerate_full_mesh_form() -> None:
     """Regression (1-edge shared-cloud drill): a one-edge, one-cloud
-    lwd_cluster deployment is the degenerate form of the full-mesh
+    maas deployment is the degenerate form of the full-mesh
     family and must load — the validator used to demand >= 2 edges and
     the whole deployment was rejected at config parse time."""
-    raw = minimal_edge_share_payload()
-    raw["deployment"]["scene"] = "lwd_cluster"
-    # lwd_cluster keeps the coordination block optional per instance.
+    raw = minimal_iaas_payload()
+    raw["deployment"]["scene"] = "maas"
+    # maas keeps the coordination block optional per instance.
     for instance in ("edges", "clouds"):
         for entry in raw[instance]:
             entry["coordination"] = {"enabled": True}
@@ -120,7 +120,7 @@ def test_single_edge_lwd_cluster_is_the_degenerate_full_mesh_form() -> None:
     raw["clouds"][0]["coordination"]["listen_host"] = "16.32.2.2"
     raw["clouds"][0]["dp"][0].update(coord_port=9133, coord_url="http://16.32.2.2:9133")
     topology = LwdTopology.from_dict(raw)
-    assert topology.deployment.scene == "lwd_cluster"
+    assert topology.deployment.scene == "maas"
     (connection,) = topology.connections("edge", 0)
     assert connection.connection_id == LwdConnectionId(0, 0, 0)
     # The cloud sees the same single connection from its own side.
@@ -232,10 +232,10 @@ def test_role_and_instance_lookup_does_not_fall_back() -> None:
         ("mixed_dp_counts", "same DP count"),
     ],
 )
-def test_edge_share_rejects_ambiguous_channels_and_card_layouts(
+def test_iaas_rejects_ambiguous_channels_and_card_layouts(
     fault: str, match: str
 ) -> None:
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+    raw = topology_payload("s2_iaas_2dp.yaml")
     if fault == "different_channel":
         raw["clouds"][1]["dp"][0]["ctrl_port"] += 10
     elif fault == "dp_port_alias":
@@ -296,8 +296,8 @@ def test_explicit_layout_does_not_have_to_follow_generator_defaults(
         )
 
 
-def test_edge_share_uses_explicit_one_to_one_links() -> None:
-    raw = topology_payload("s2_edge_share_1dp.yaml")
+def test_iaas_uses_explicit_one_to_one_links() -> None:
+    raw = topology_payload("s2_iaas_1dp.yaml")
     raw["instance_links"] = [{"edge": 0, "cloud": 1}, {"edge": 1, "cloud": 0}]
     topology = LwdTopology.from_dict(raw)
     assert [c.connection_id.cloud_id for c in topology.connections("edge", 0)] == [1]
@@ -307,7 +307,7 @@ def test_edge_share_uses_explicit_one_to_one_links() -> None:
 HOST_SAMPLES = [name for name in sorted(PAYLOADS) if not name.startswith("s3")]
 
 
-def host_payload(name: str = "s2_edge_share_2dp.yaml") -> dict:
+def host_payload(name: str = "s2_iaas_2dp.yaml") -> dict:
     """Adapt a device-comm layout to the host data plane: no ranks, no
     hccl_world_size, and one data_port per cloud DP (clouds listen, edges
     connect out)."""
@@ -329,7 +329,7 @@ def host_payload(name: str = "s2_edge_share_2dp.yaml") -> dict:
 
 def sparse_host_cluster_payload() -> dict:
     """An unordered, non-contiguous host cluster with coordination enabled."""
-    raw = host_payload("s4_lwd_cluster_2dp.yaml")
+    raw = host_payload("s4_maas_2dp.yaml")
     for instance, identity in zip(raw["edges"], (40, 2), strict=True):
         instance["id"] = identity
     for instance, identity in zip(raw["clouds"], (900, 7), strict=True):
@@ -381,7 +381,7 @@ def test_host_cluster_rejects_duplicate_and_unknown_sparse_ids() -> None:
 
 
 def test_sparse_instance_ids_remain_rejected_outside_host_cluster() -> None:
-    shared = minimal_edge_share_payload()
+    shared = minimal_iaas_payload()
     shared["edges"][0]["id"] = 7
     shared["instance_links"] = [{"edge": 7, "cloud": 0}]
     with pytest.raises(ValueError, match="unique and contiguous"):
@@ -418,7 +418,7 @@ def test_host_comm_fills_the_default_qos() -> None:
 
 def test_device_comm_leaves_qos_unset() -> None:
     """Device (HCCL) comm keeps the historical behaviour: nothing marked."""
-    topology = LwdTopology.from_dict(topology_payload("s2_edge_share_2dp.yaml"))
+    topology = LwdTopology.from_dict(topology_payload("s2_iaas_2dp.yaml"))
 
     assert topology.qos is None
 
@@ -445,7 +445,7 @@ def test_host_comm_keeps_explicit_nulls_inside_a_configured_plane() -> None:
 
 
 def test_device_comm_keeps_a_configured_qos() -> None:
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+    raw = topology_payload("s2_iaas_2dp.yaml")
     raw["qos"] = {"data_plane": {"traffic_class": 138, "sl": 4}}
 
     topology = LwdTopology.from_dict(raw)
@@ -497,7 +497,7 @@ def test_host_layout_rejects_ranks_world_size_and_port_violations(
 )
 def test_device_layout_requires_ranks_and_world_size(fault: str, match: str) -> None:
     """Device comm must not be left half-configured after switching planes."""
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+    raw = topology_payload("s2_iaas_2dp.yaml")
     if fault == "host_block":
         raw["deployment"]["data_plane_host"] = {"up_buffer_size": 32}
     elif fault == "no_ranks":
@@ -563,19 +563,19 @@ def test_omitted_links_derive_deterministic_full_mesh_and_digest() -> None:
     assert implicit.digest == explicit.digest
 
 
-def test_edge_share_omitted_links_derive_full_mesh_then_fail_scene() -> None:
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+def test_iaas_omitted_links_derive_full_mesh_then_fail_scene() -> None:
+    raw = topology_payload("s2_iaas_2dp.yaml")
     del raw["instance_links"]
     with pytest.raises(ValueError, match="one-to-one instance links"):
         LwdTopology.from_dict(raw)
 
 
 def test_full_mesh_shape_is_derived_from_the_instance_lists() -> None:
-    """The lwd_cluster shape comes from the instance lists, not the label
-    (edge_share is the only structural exception)."""
+    """The maas shape comes from the instance lists, not the label
+    (iaas is the only structural exception)."""
     raw = cloud_reuse(1)
     topology = LwdTopology.from_dict(raw)
-    assert topology.deployment.scene == "lwd_cluster"
+    assert topology.deployment.scene == "maas"
     assert len(topology.instance_links) == 2
 
 
@@ -589,7 +589,7 @@ def test_full_mesh_shape_is_derived_from_the_instance_lists() -> None:
 def test_multi_connection_requires_coordination_on_every_instance(
     role: str, match: str
 ) -> None:
-    raw = topology_payload("s4_lwd_cluster_1dp.yaml")
+    raw = topology_payload("s4_maas_1dp.yaml")
     raw[role][0].pop("coordination")
     with pytest.raises(ValueError, match=match):
         LwdTopology.from_dict(raw)
@@ -758,7 +758,7 @@ def test_explicit_gateway_coord_url_and_ipv6_derivation() -> None:
 
 
 def test_gateway_coord_url_can_be_shared_by_all_dps() -> None:
-    raw = topology_payload("s4_lwd_cluster_2dp.yaml")
+    raw = topology_payload("s4_maas_2dp.yaml")
     for cloud in raw["clouds"]:
         for dp in cloud["dp"]:
             dp["coord_url"] = "https://gateway.example.com:443"
@@ -855,25 +855,25 @@ def test_coord_port_cannot_collide_with_host_data_port() -> None:
 
 
 def test_api_bind_base_port_defaults_to_the_reserved_band() -> None:
-    """The edge_share engine IO band base defaults to 61000 (16 reserved
+    """The iaas engine IO band base defaults to 61000 (16 reserved
     ports, two per frontend, for up to 8 frontends)."""
-    topology = LwdTopology.from_dict(topology_payload("s2_edge_share_2dp.yaml"))
+    topology = LwdTopology.from_dict(topology_payload("s2_iaas_2dp.yaml"))
     assert topology.deployment.api_bind_base_port == 61000
 
 
-def test_api_bind_base_port_is_configurable_in_edge_share() -> None:
-    raw = topology_payload("s2_edge_share_2dp.yaml")
+def test_api_bind_base_port_is_configurable_in_iaas() -> None:
+    raw = topology_payload("s2_iaas_2dp.yaml")
     raw["deployment"]["api_bind_base_port"] = 62000
     topology = LwdTopology.from_dict(raw)
     assert topology.deployment.api_bind_base_port == 62000
 
 
-def test_api_bind_base_port_rejected_outside_edge_share() -> None:
-    """Only edge_share may configure the band base: any other scene gets a
+def test_api_bind_base_port_rejected_outside_iaas() -> None:
+    """Only iaas may configure the band base: any other scene gets a
     loud config error instead of silently ignoring it."""
     raw = topology_payload("s3_shared_cloud_2dp.yaml")
     raw["deployment"]["api_bind_base_port"] = 62000
-    with pytest.raises(ValueError, match="edge_share setting"):
+    with pytest.raises(ValueError, match="iaas setting"):
         LwdTopology.from_dict(raw)
 
 
@@ -924,8 +924,8 @@ def test_gloo_fixport_span_must_cover_dp_ranks() -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "s2_edge_share_1dp.yaml",
-        "s2_edge_share_2dp.yaml",
+        "s2_iaas_1dp.yaml",
+        "s2_iaas_2dp.yaml",
         "s1_pair_2dp.yaml",
     ],
 )
@@ -942,7 +942,7 @@ def test_gloo_fixport_uses_one_band_per_independent_edge_allocation(
 
 
 def test_gloo_fixport_shared_edge_band_is_counted_once_for_colocated_cloud() -> None:
-    raw = topology_payload("s2_edge_share_1dp.yaml")
+    raw = topology_payload("s2_iaas_1dp.yaml")
     edge_addr = raw["edges"][0]["dp"][0]["addr"]
     raw["clouds"][0]["dp"][0]["addr"] = edge_addr
 
@@ -957,7 +957,7 @@ def test_gloo_fixport_shared_edge_band_is_counted_once_for_colocated_cloud() -> 
     ("name", "conflict"),
     [
         ("s1_pair_2dp.yaml", "dp"),
-        ("s2_edge_share_1dp.yaml", "instance"),
+        ("s2_iaas_1dp.yaml", "instance"),
     ],
 )
 def test_gloo_fixport_shared_edge_config_conflicts_are_rejected(
@@ -976,7 +976,7 @@ def test_gloo_fixport_shared_edge_config_conflicts_are_rejected(
 
 
 def test_gloo_fixport_shared_edge_config_can_be_explicit_and_consistent() -> None:
-    raw = topology_payload("s2_edge_share_1dp.yaml")
+    raw = topology_payload("s2_iaas_1dp.yaml")
     for edge in raw["edges"]:
         for dp in edge["dp"]:
             dp["gloo_fixport_base"] = 41000

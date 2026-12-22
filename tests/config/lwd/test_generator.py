@@ -27,10 +27,10 @@ def generate(
 @pytest.mark.parametrize(
     "scene,edges,clouds,name",
     [
-        ("lwd_cluster", "10.0.0.1", "10.1.0.1", "s1_pair"),
-        ("edge_share", "10.0.0.1", "0@10.1.0.1,1@10.1.0.2", "s2_edge_share"),
-        ("lwd_cluster", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1", "s3_shared_cloud"),
-        ("lwd_cluster", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1,10.1.0.2", "s4_lwd_cluster"),
+        ("maas", "10.0.0.1", "10.1.0.1", "s1_pair"),
+        ("iaas", "10.0.0.1", "0@10.1.0.1,1@10.1.0.2", "s2_iaas"),
+        ("maas", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1", "s3_shared_cloud"),
+        ("maas", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1,10.1.0.2", "s4_maas"),
     ],
 )
 @pytest.mark.parametrize("dp", [1, 2])
@@ -54,8 +54,8 @@ def test_explicit_card_counts_reproduce_original_payloads(
 @pytest.mark.parametrize(
     "scene,edges,clouds,cards",
     [
-        ("lwd_cluster", "10.0.0.1", "10.1.0.1", "0:8"),
-        ("lwd_cluster", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1", "0:8"),
+        ("maas", "10.0.0.1", "10.1.0.1", "0:8"),
+        ("maas", "0@10.0.0.1,1@10.0.0.2", "10.1.0.1", "0:8"),
     ],
 )
 def test_gateway_url_emits_explicit_gateway_mode(
@@ -94,7 +94,7 @@ def test_explicit_colocated_ids_generate_independent_ranks(tmp_path: Path) -> No
     output = tmp_path / "topology.yaml"
     generate(
         output,
-        scene="lwd_cluster",
+        scene="maas",
         edge_machines="1@76.76.26.17,0@76.76.26.17",
         cloud_machines="76.76.26.232",
         cloud_cards="0:8",
@@ -144,13 +144,13 @@ def test_explicit_colocated_ids_generate_independent_ranks(tmp_path: Path) -> No
         ),
     ],
 )
-def test_edge_share_allocates_explicit_cards_per_instance(
+def test_iaas_allocates_explicit_cards_per_instance(
     tmp_path: Path, clouds: str, cards: str, dp: int, expected_ranks: list, world: int
 ) -> None:
     output = tmp_path / "topology.yaml"
     generate(
         output,
-        scene="edge_share",
+        scene="iaas",
         edge_machines="10.0.0.1",
         cloud_machines=clouds,
         cloud_cards=cards,
@@ -186,7 +186,7 @@ def test_cloud_size_is_not_inferred_from_host_address(
     output = tmp_path / "topology.yaml"
     generate(
         output,
-        scene="lwd_cluster",
+        scene="maas",
         edge_machines=edges,
         cloud_machines="10.1.0.1",
         cloud_cards=f"0:{cards}",
@@ -200,11 +200,11 @@ def test_cloud_size_is_not_inferred_from_host_address(
 @pytest.mark.parametrize(
     "scene,edges,clouds,cards",
     [
-        ("lwd_cluster", "10.1.0.1", "10.1.0.1", "0:6"),
-        ("lwd_cluster", "0@10.0.0.1,1@10.0.0.1,2@10.0.0.2", "10.1.0.1", "0:12"),
-        ("edge_share", "10.0.0.1", "0@10.1.0.1,1@10.1.0.2,2@10.1.0.1", "0:3,1:6,2:9"),
+        ("maas", "10.1.0.1", "10.1.0.1", "0:6"),
+        ("maas", "0@10.0.0.1,1@10.0.0.1,2@10.0.0.2", "10.1.0.1", "0:12"),
+        ("iaas", "10.0.0.1", "0@10.1.0.1,1@10.1.0.2,2@10.1.0.1", "0:3,1:6,2:9"),
         (
-            "lwd_cluster",
+            "maas",
             "0@10.0.0.1,1@10.0.0.1,2@10.0.0.2",
             "0@10.1.0.1,1@10.1.0.2,2@10.1.0.1",
             "0:3,1:6,2:9",
@@ -239,7 +239,7 @@ def test_allocation_rules_scale_beyond_two_instances_and_two_dps(
     assert edge_ranks | set(cloud_ranks) == set(
         range(topology.deployment.hccl_world_size)
     )
-    if scene == "lwd_cluster":
+    if scene == "maas":
         endpoints = [
             (dp.addr, dp.ctrl_port) for cloud in topology.clouds for dp in cloud.dp
         ]
@@ -247,8 +247,8 @@ def test_allocation_rules_scale_beyond_two_instances_and_two_dps(
 
 
 _SCENE_INPUTS = {
-    "edge_share": ("10.0.0.1", "0@10.1.0.1,1@10.1.0.2", "0:4,1:4"),
-    "lwd_cluster": ("0@10.0.0.1,1@10.0.0.2", "0@10.1.0.1,1@10.1.0.1", "0:4,1:4"),
+    "iaas": ("10.0.0.1", "0@10.1.0.1,1@10.1.0.2", "0:4,1:4"),
+    "maas": ("0@10.0.0.1,1@10.0.0.2", "0@10.1.0.1,1@10.1.0.1", "0:4,1:4"),
 }
 
 
@@ -256,60 +256,60 @@ _SCENE_INPUTS = {
     "scene,overrides,match",
     [
         (
-            "lwd_cluster",
+            "maas",
             {"edge_machines": "0@10.0.0.1,0@10.0.0.2"},
             "unique and contiguous",
         ),
         (
-            "lwd_cluster",
+            "maas",
             {"edge_machines": "0@10.0.0.1,2@10.0.0.2"},
             "unique and contiguous",
         ),
-        ("lwd_cluster", {"edge_machines": "0@10.0.0.1,10.0.0.2"}, "Do not mix"),
-        ("lwd_cluster", {"dp": "1,2"}, "invalid int value"),
+        ("maas", {"edge_machines": "0@10.0.0.1,10.0.0.2"}, "Do not mix"),
+        ("maas", {"dp": "1,2"}, "invalid int value"),
         # Match card IDs so these cases reach duplicate/gapped instance ID checks.
         (
-            "edge_share",
+            "iaas",
             {"cloud_machines": "0@10.1.0.1,0@10.1.0.2", "cloud_cards": "0:4"},
             "unique and contiguous",
         ),
         (
-            "edge_share",
+            "iaas",
             {"cloud_machines": "0@10.1.0.1,2@10.1.0.2", "cloud_cards": "0:4,2:4"},
             "unique and contiguous",
         ),
-        ("edge_share", {"cloud_machines": "0@10.1.0.1,10.1.0.2"}, "Do not mix"),
+        ("iaas", {"cloud_machines": "0@10.1.0.1,10.1.0.2"}, "Do not mix"),
         (
-            "edge_share",
+            "iaas",
             {"cloud_machines": "10.1.0.1,10.1.0.1"},
             "--cloud-machines ID@IP",
         ),
         (
-            "edge_share",
+            "iaas",
             {"cloud_machines": "0@10.1.0.1,1@10.1.0.1,2@10.1.0.1"},
             "every cloud instance",
         ),
-        ("edge_share", {"dp": 8}, "divisible"),
-        ("edge_share", {"dp": 2, "port_base": 65535}, "within 1..65535"),
-        ("edge_share", {"dp": 2, "coord_port_base": 65535}, "within 1..65535"),
-        ("lwd_cluster", {"cloud_cards": None}, "required"),
-        ("lwd_cluster", {"cloud_cards": "0:0"}, "positive"),
-        ("lwd_cluster", {"cloud_cards": "0:-1"}, "ID:count"),
-        ("lwd_cluster", {"cloud_cards": "0:3,1:3", "dp": 2}, "divisible"),
-        ("lwd_cluster", {"cloud_cards": "0:4,0:4"}, "duplicate"),
-        ("lwd_cluster", {"cloud_cards": "1:4"}, "every cloud instance"),
-        ("lwd_cluster", {"cloud_cards": "0:4,2:4"}, "every cloud instance"),
-        ("lwd_cluster", {"cloud_cards": "4"}, "ID:count"),
-        ("lwd_cluster", {"cloud_cards": "0:4", "dp": 0}, "positive integer"),
-        ("lwd_cluster", {"port_base": 65535}, "ctrl_port"),
+        ("iaas", {"dp": 8}, "divisible"),
+        ("iaas", {"dp": 2, "port_base": 65535}, "within 1..65535"),
+        ("iaas", {"dp": 2, "coord_port_base": 65535}, "within 1..65535"),
+        ("maas", {"cloud_cards": None}, "required"),
+        ("maas", {"cloud_cards": "0:0"}, "positive"),
+        ("maas", {"cloud_cards": "0:-1"}, "ID:count"),
+        ("maas", {"cloud_cards": "0:3,1:3", "dp": 2}, "divisible"),
+        ("maas", {"cloud_cards": "0:4,0:4"}, "duplicate"),
+        ("maas", {"cloud_cards": "1:4"}, "every cloud instance"),
+        ("maas", {"cloud_cards": "0:4,2:4"}, "every cloud instance"),
+        ("maas", {"cloud_cards": "4"}, "ID:count"),
+        ("maas", {"cloud_cards": "0:4", "dp": 0}, "positive integer"),
+        ("maas", {"port_base": 65535}, "ctrl_port"),
         (
-            "edge_share",
+            "iaas",
             {"cloud_machines": "10.1.0.1,10.1.0.2"},
             "--cloud-machines ID@IP",
         ),
-        ("edge_share", {"edge_machines": "0@10.0.0.1,1@10.0.0.1"}, "one plain edge IP"),
+        ("iaas", {"edge_machines": "0@10.0.0.1,1@10.0.0.1"}, "one plain edge IP"),
         (
-            "lwd_cluster",
+            "maas",
             {"edge_machines": "10.0.0.1,10.0.0.2"},
             "--edge-machines ID@IP",
         ),
@@ -342,7 +342,7 @@ def test_retired_instance_coordination_cli_is_rejected(
     output = tmp_path / "topology.yaml"
     result = generate(
         output,
-        scene="lwd_cluster",
+        scene="maas",
         edge_machines="10.0.0.1",
         cloud_machines="10.1.0.1",
         cloud_cards="0:8",
@@ -359,7 +359,7 @@ def test_custom_coord_port_base_generates_complete_ipv6_endpoints(
     output = tmp_path / "topology.yaml"
     result = generate(
         output,
-        scene="lwd_cluster",
+        scene="maas",
         edge_machines="10.0.0.1",
         cloud_machines="2001:db8::1",
         cloud_cards="0:8",

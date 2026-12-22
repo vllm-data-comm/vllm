@@ -204,7 +204,7 @@ exists).
    resident service for runtime), re-register watchdog, READY resend on DEALER
    socket-monitor reconnects, client-side engine revival. The deterministic
    engine IO ports come from the topology yaml: `deployment.api_bind_base_port`
-   (edge_share-only field, default 61000) — attach frontend `idx` binds
+   (iaas-only field, default 61000) — attach frontend `idx` binds
    `base + 2*idx` (input ROUTER) and `+1` (output PULL), and the whole
    16-port band `[base, base+2*8-1]` is reserved for up to
    `LWD_API_MAX_FRONTENDS = 8` frontends. The capacity cap is enforced at
@@ -247,7 +247,7 @@ exists).
    handshake). A registration inside the window upgrades its slot to the
    actual endpoints. Boundary: the seed derives the host from this host's
    route toward the registration endpoint — exact for the same-host
-   edge_share deployment (one engine host, N API frontends); a cross-host
+   iaas deployment (one engine host, N API frontends); a cross-host
    attach frontend must register inside the grace window.
 
    The same partial-start semantics cover the CLOUD dimension (the yaml

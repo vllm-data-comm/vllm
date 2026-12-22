@@ -9,7 +9,7 @@ as separate torch worlds, so link endpoints derive from identity alone --
 ``lwd_config.role``, ``instance_id`` and the per-connection ``LwdDPConnection``
 from ``lwd_config.connections`` (whose ``connection_id`` carries edge/cloud/dp
 and whose DPs carry addr/data_port; topology ranks are absent in host mode, and
-in edge_share the view spans every logical edge of the shared engine). No
+in iaas the view spans every logical edge of the shared engine). No
 global ranks, no LwdParallelGroupsSpec, no world collectives.
 
 Link model:
@@ -344,7 +344,7 @@ def _ensure_cloud_listener(
 ) -> LwdUcxListener:
     """The cloud DP's shared listener, created on its first connection.
 
-    In cloud_share / lwd_cluster several edges connect to the same
+    In cloud_share / maas several edges connect to the same
     (cloud_id, dp_idx) and all of them arrive on the same addr:port, so
     they must reuse one listener: a second bind would fail with "address
     already in use" and overwrite the registry entry. The registry is
@@ -471,7 +471,7 @@ def lwd_init_host_channels() -> None:
 
     Called by ``lwd_channels.lwd_init_channels`` when the topology
     selects ``data_plane_comm: host``. Identity-driven: an edge connects out
-    to every linked cloud DP of every logical edge it serves (in edge_share
+    to every linked cloud DP of every logical edge it serves (in iaas
     the shared engine owns them all); a cloud instance binds one
     listener per its own DP and adopts edges asynchronously. The cloud
     endpoint process owns the connections of its own DP (dp_rank == dp_idx);
@@ -486,7 +486,7 @@ def lwd_init_host_channels() -> None:
         raise RuntimeError("[LWD] the host data plane requires lwd_config")
     role = lwd_config.role
     instance_id = lwd_config.instance_id
-    # The LwdConfig view, not the per-instance topology view: in edge_share
+    # The LwdConfig view, not the per-instance topology view: in iaas
     # the ONE shared edge engine must own every logical edge's connections,
     # as the scheduler, control plane and queue consumers do. A per-instance
     # view here would leave the other frontends' connections without IO and
@@ -571,7 +571,7 @@ def lwd_init_host_channels() -> None:
     data_ports = [_require_data_port(conn) for conn in listener_conns]
     for conn, data_port in zip(listener_conns, data_ports, strict=True):
         # Cloud DP: one shared listener per cloud DP, NOT per connection --
-        # in cloud_share / lwd_cluster several edges connect to the same
+        # in cloud_share / maas several edges connect to the same
         # (cloud_id, dp_idx) and must land on the same bound socket; both
         # links (UP recv / DOWN send) attach to it via serve_via,
         # token-routed. Daemon mode is the exception: the listener lives

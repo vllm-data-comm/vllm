@@ -1,6 +1,6 @@
 # 多边多云 Host 数据面设计
 
-> **评审请求**：批准在 `data_plane_comm: host` 下支持 `lwd_cluster`（含共享云形态）、`edge_share` 的多边/多云连接模型。
+> **评审请求**：批准在 `data_plane_comm: host` 下支持 `maas`（含共享云形态）、`iaas` 的多边/多云连接模型。
 > **改动面**：`vllm-ascend/.../host/lwd_host_channels.py`（D1，实现 +20/−6、单测 +157）与 `.../host/lwd_host_transfer_queue.py`（+13/−2）；vllm 侧 `lwd_parallel_groups.py` 与 `v1/engine/core.py`（DP 布局校验归位）及其单测；另有本设计文档与 `lwd_host_data_plane.md` 的修正。D2 已由主线 `24c13841de` 实现，本系列不重复。
 > **主要风险**：所有 edge 的 host IO 汇聚到 cloud DP 的 TP0；host 内存随 edge 数线性增长，但 12 GiB 固定预算覆盖当前规格。
 > **怎么验**：2E1C、1E2C、cloud TP4 真机，加重复 bind / 缺边 / 错 token / 断链故障注入。
@@ -74,7 +74,7 @@
 ### 2.2 可验收判据
 
 - **G1（共享云形态）**：2E1C、D=1 的共享云拓扑启动成功；cloud 日志只有一次 `listener ready`，`ios` 同时包含 `e0c0/0` 与 `e1c0/0` 的 UP/DOWN；两个 edge 各自首个请求成功，cloud 侧有 2 组 hint/done MQ。
-- **G2（lwd_cluster）**：1E2C、D=1 的 `lwd_cluster` 启动成功；edge 日志包含 2 个 cloud 的 4 条连接 IO；两个 cloud 各自收到请求，DOWN 结果回到正确 edge。
+- **G2（maas）**：1E2C、D=1 的 `maas` 启动成功；edge 日志包含 2 个 cloud 的 4 条连接 IO；两个 cloud 各自收到请求，DOWN 结果回到正确 edge。
 - **G3（cloud TP，基线 `24c13841de` 已实现，本系列回归）**：cloud TP=4、D=1 时，`_lwd_up_src_ranks` 对每条连接都等于该 DP 的 TP0 全局 rank；首个 prefill 不出现 `KeyError`；TP0 staging 后 broadcast 到 TP1-3，输出与 device 数据面基线一致。
 - **G4（内存边界）**：当前规格内（以 2E2C 为代表，`up_buffer_size=128`/`down_buffer_size=32`）`need_mb` 日志正确且低于 12 GiB；超出规格（如 E=20）时启动失败并打印 `need/limit/links`，不依赖运行期 OOM；本期不新增预算配置。
 - **G5（回归）**：host 1E1C 与 `data_plane_comm: device` 的现有测试不退化；host 配置省略新字段时仍使用默认值。
@@ -182,7 +182,7 @@ flowchart LR
 | host queue 链路解析 | `host/lwd_host_transfer_queue.py` | 按裸 `dp_idx` 查 IO（多连接下 ambiguous） | 按 `connection` 的 `(edge, cloud, dp)` 查 IO | 内部查找；token 不变 |
 | cloud endpoint rank 映射 | `lwd_cloud_worker.py` | host 下为空 | 每连接指向本 DP 的 TP0 global rank | 已由基线 `24c13841de` 落地；内部字段，不影响 device 路径 |
 | edge TP>1 | `vllm/distributed/lwd/lwd_parallel_groups.py` | 不检查 | 本期仍不检查（运行期首个 UP 缺 IO 报错） | 旧 host edge TP>1 本来就不工作 |
-| 文档 | `docs/design/lwd_host_data_plane.md` | 声称多 edge 被校验拒绝 | 改为“支持 lwd_cluster，约束见本文” | 仅文档 |
+| 文档 | `docs/design/lwd_host_data_plane.md` | 声称多 edge 被校验拒绝 | 改为“支持 maas，约束见本文” | 仅文档 |
 | UHC1 token/帧/握手 | `lwd_host_channels.py` / `ucx_channel.py` | 已含 edge/cloud/dp | 不变 | 同版本可互通 |
 | `data_port` | `vllm/config/lwd/topology.py` | cloud DP 级，必须唯一 | 不变 | 多 cloud 仍按 DP 规划端口 |
 | host 内存预算 | `lwd_host_channels.py` | 固定 12 GiB | 固定 12 GiB，不新增字段 | 无配置变更 |
@@ -238,7 +238,7 @@ flowchart LR
 | 判据 | 证据 |
 | --- | --- |
 | G1 2E1C | 共享云形态拓扑启动；cloud 日志只有一行 `host listener bound for cloud=0 dp_idx=0`；`ios` 包含 `e0c0/0/UP`、`e0c0/0/DOWN`、`e1c0/0/UP`、`e1c0/0/DOWN`；两个 edge 各发一个请求并校验输出；cloud 侧 MQ 数为 2 |
-| G2 1E2C | `lwd_cluster` 拓扑启动；edge 日志 4 条 IO（2 cloud × 2 channel）；分别向 cloud0/cloud1 发请求；DOWN 回到正确 edge |
+| G2 1E2C | `maas` 拓扑启动；edge 日志 4 条 IO（2 cloud × 2 channel）；分别向 cloud0/cloud1 发请求；DOWN 回到正确 edge |
 | G3 cloud TP4 | 基线 `24c13841de` 已实现；cloud 启动后 `_lwd_up_src_ranks` 日志/调试断言：每条连接等于本 DP TP0 global rank；首个 prefill 无 `KeyError`；TP0-3 输出与 device 基线一致 |
 | G4 内存边界 | 单测 `_host_memory_need_mb` 覆盖 2E2C 与超规格 E=20；2E2C 启动日志 `need < 12 GiB`；E=20 启动失败并含 `need=... limit=...`，无部分 link 创建 |
 | G5 回归 | host 1E1C 现有用例；device 数据面 `pytest` 子集；`git diff --check` / ruff |

@@ -68,7 +68,7 @@ class _RecordingQueue:
 
 
 def _scheduler_stub(
-    *, edge_share: bool = False, instance_id: int = 0
+    *, iaas: bool = False, instance_id: int = 0
 ) -> SimpleNamespace:
     """Scheduler carrying the routing edge-identity fields the gate reads;
     ``_lwd_edge_id_of`` is the REAL scheduler method bound to the stub, so
@@ -76,7 +76,7 @@ def _scheduler_stub(
     ``lwd_update_silent_routes`` records the liveness pushes the sweep
     and the beat-recovery mirror into the real scheduler."""
     stub = SimpleNamespace(
-        _lwd_edge_share=edge_share,
+        _lwd_iaas=iaas,
         _lwd_instance_id=instance_id,
         silent_pushes=[],
     )
@@ -90,7 +90,7 @@ def _edge_engine(
     connections,
     notified: list,
     *,
-    edge_share: bool = False,
+    iaas: bool = False,
     instance_id: int = 0,
 ) -> Any:
     # Dynamic unit-test stub: the real engine needs a full torch/NPU
@@ -106,7 +106,7 @@ def _edge_engine(
     engine._lwd_runtime_connections = set()
     engine._lwd_serviceable_connections = set()
     engine._lwd_rejection_reasons = {}
-    engine.scheduler = _scheduler_stub(edge_share=edge_share, instance_id=instance_id)
+    engine.scheduler = _scheduler_stub(iaas=iaas, instance_id=instance_id)
     # Probe-manager stand-in: records the cloud-grained liveness pushes
     # (a fully silent cloud leaves probe targeting until recovery).
     probe = SimpleNamespace(silent_pushes=[])
@@ -326,7 +326,7 @@ def test_gate_rejects_only_when_the_routes_are_silent(
 ) -> None:
     notified: list = []
     engine = _edge_engine(
-        monkeypatch, [CONNECTION, CONNECTION_E1], notified, edge_share=True
+        monkeypatch, [CONNECTION, CONNECTION_E1], notified, iaas=True
     )
     # Edge-side ids are BARE: identity comes from client_index (routing's
     # source), never the id string.
@@ -367,8 +367,8 @@ def test_gate_rejects_when_the_requests_edge_has_no_adopted_cloud(
     layer that would address the un-adopted connection (the KeyError on
     the shared engine's first drill)."""
     notified: list = []
-    # edge_share: edge 0 adopted, edge 1's cloud still loading.
-    engine = _edge_engine(monkeypatch, [CONNECTION], notified, edge_share=True)
+    # iaas: edge 0 adopted, edge 1's cloud still loading.
+    engine = _edge_engine(monkeypatch, [CONNECTION], notified, iaas=True)
     reason = engine._lwd_gate_reason(
         SimpleNamespace(request_id="chatcmpl-x", client_index=1)
     )

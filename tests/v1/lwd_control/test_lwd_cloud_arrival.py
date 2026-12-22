@@ -535,7 +535,7 @@ def test_abort_only_notices_use_sparse_connections_without_mixing_edges() -> Non
 
 
 @pytest.mark.parametrize(
-    ("scene", "host"), [("edge_share", True), ("lwd_cluster", False)]
+    ("scene", "host"), [("iaas", True), ("maas", False)]
 )
 def test_abort_notice_connection_is_unchanged_outside_host_cluster(
     scene: str, host: bool

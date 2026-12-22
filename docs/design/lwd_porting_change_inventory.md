@@ -24,7 +24,7 @@
 
 | 文件 | 修改/新增内容 |
 | --- | --- |
-| `distributed/lwd_data_plane/host/lwd_host_channels.py` (+175) | 每 (cloud_id, dp_idx) 共享 listener；`_register_peer_restart` per-IO 复位闭包（seqno 基线复位）；`_teardown_cloud_dp` 控制面重启判定的联动强拆；edge_share 修复（共享引擎持有全部边连接）；host 内存预算按 BLOCKS_PER_CHANNEL×(up+down) 校验；弹性部分启动——warm-up 分段窗口（首链路长窗 + 其余 60s 追赶宽限 + 子集放行，零链路仍 fail-fast） |
+| `distributed/lwd_data_plane/host/lwd_host_channels.py` (+175) | 每 (cloud_id, dp_idx) 共享 listener；`_register_peer_restart` per-IO 复位闭包（seqno 基线复位）；`_teardown_cloud_dp` 控制面重启判定的联动强拆；iaas 修复（共享引擎持有全部边连接）；host 内存预算按 BLOCKS_PER_CHANNEL×(up+down) 校验；弹性部分启动——warm-up 分段窗口（首链路长窗 + 其余 60s 追赶宽限 + 子集放行，零链路仍 fail-fast） |
 | `host/ucx_io.py` (+66) | `on_peer_restart` 转发；提交期有界等待 `_wait_reconnect_window`（submit_wait_ready_s，吸收重连窗口）；`force_teardown`（在途 op 全 ERROR + 立即重建）；op.error 包装为 `LwdLinkError`；超 block 帧提交期快速失败 |
 | `lwd_data_plane.py` (+27) | `reset_channel_seqno`：精确 ConnectionId 键复位，MISS error 留痕 |
 | `lwd_transfer_queue.py` (+29) | 惰性基线（复位后首达 seqno 即基线，复位不存在"复位到几"的选择题）+ `reset_peer_baseline` |

@@ -187,7 +187,7 @@ class LwdBaseEngineCore(EngineCoreProc):
         if self._lwd_topology_watch_enabled():
             self._lwd_start_topology_watch()
         else:
-            # Diagnosis anchor: a host-comm lwd_cluster deployment must land
+            # Diagnosis anchor: a host-comm maas deployment must land
             # in the OTHER branch on both roles. Anything unexpected here
             # means the gate read a different scene/comm than the
             # deployment intends, and every later "why didn't the edge see
@@ -208,8 +208,8 @@ class LwdBaseEngineCore(EngineCoreProc):
 
     def _lwd_topology_watch_enabled(self) -> bool:
         """The shared side of a scene watches its plan: the edge engine in
-        edge_share (clouds are added to the running shared engine); in
-        lwd_cluster BOTH sides watch — each edge engine detects new clouds
+        iaas (clouds are added to the running shared engine); in
+        maas BOTH sides watch — each edge engine detects new clouds
         to connect to, each cloud engine detects new edges to accept; each
         applies only the connections of its own instance (see the apply
         hooks). Device comm never watches — the HCCL path stays
@@ -218,8 +218,8 @@ class LwdBaseEngineCore(EngineCoreProc):
             return False
         scene = self.lwd_config.topology.deployment.scene
         return self.lwd_config.topology.is_host_comm and (
-            scene == "lwd_cluster"
-            or (scene == "edge_share" and self.lwd_config.role == "edge")
+            scene == "maas"
+            or (scene == "iaas" and self.lwd_config.role == "edge")
         )
 
     def _lwd_start_topology_watch(self) -> None:

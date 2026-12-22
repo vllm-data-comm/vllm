@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-SCENES = ("edge_share", "lwd_cluster")
+SCENES = ("iaas", "maas")
 
 
 def _instances(value: str) -> list[tuple[int, str]]:
@@ -34,10 +34,10 @@ def _instances(value: str) -> list[tuple[int, str]]:
 
 
 def _edge_instances(scene: str, value: str, cloud_count: int) -> list[tuple[int, str]]:
-    if scene == "edge_share":
+    if scene == "iaas":
         if "@" in value or "," in value:
             raise ValueError(
-                "edge_share requires one plain edge IP; edge IDs follow cloud IDs"
+                "iaas requires one plain edge IP; edge IDs follow cloud IDs"
             )
         address = str(ip_address(value.strip()))
         return [(identity, address) for identity in range(cloud_count)]
@@ -91,7 +91,7 @@ def _cloud_layout(
         clouds.append(_instance(identity, address, ranks, port, coord_port))
         next_rank += cards
         # Ports may repeat on different hosts, but colocated cloud DPs need
-        # independent listeners even when edge_share reuses edge channels.
+        # independent listeners even when iaas reuses edge channels.
         next_ports[address] = port + dp
         next_coord_ports[address] = coord_port + dp
     return clouds
@@ -146,11 +146,11 @@ def build_topology(
         raise ValueError("All generated control ports must be within 1..65535")
     if not 1 <= coord_port_base <= 65535 - dp + 1:
         raise ValueError("All generated coordination ports must be within 1..65535")
-    if scene == "edge_share" and "@" not in cloud_machines:
-        raise ValueError("edge_share requires --cloud-machines ID@IP entries")
+    if scene == "iaas" and "@" not in cloud_machines:
+        raise ValueError("iaas requires --cloud-machines ID@IP entries")
     cloud_instances = _cloud_instances(cloud_machines, cloud_cards, dp)
     instances = _edge_instances(scene, edge_machines, len(cloud_instances))
-    shared = scene == "edge_share"
+    shared = scene == "iaas"
     edges = [
         _instance(identity, address, [[0 if shared else identity] for _ in range(dp)])
         for identity, address in instances
@@ -188,10 +188,10 @@ def build_topology(
         "clouds": clouds,
     }
     if shared:
-        # Full-mesh links are derived by the schema; edge_share stays explicit.
+        # Full-mesh links are derived by the schema; iaas stays explicit.
         result["instance_links"] = links
     # Coordination is structural: any full-mesh topology with more than one
-    # edge or cloud instance gets it on every instance (edge_share only via
+    # edge or cloud instance gets it on every instance (iaas only via
     # an explicit gateway URL below). Per-edge consumer_id applies whenever
     # multiple edges share the clouds.
     if not shared and (len(edges) > 1 or len(clouds) > 1):
@@ -243,7 +243,7 @@ def main() -> None:
     parser.add_argument("--scene", required=True, choices=SCENES)
     for name, help_text in (
         ("edge-machines", "Edge IPs; multiple instances require ID@IP per instance"),
-        ("cloud-machines", "Cloud IPs; edge_share requires ID@IP per instance"),
+        ("cloud-machines", "Cloud IPs; iaas requires ID@IP per instance"),
         ("cloud-cards", "Comma-separated ID:card_count for every cloud instance"),
     ):
         parser.add_argument(f"--{name}", required=True, help=help_text)
@@ -268,23 +268,23 @@ def main() -> None:
     parser.add_argument(
         "--tenant-key-file",
         default="/run/secrets/edge-cloud-tenant-key",
-        help="lwd_cluster: tenant key file path on edge side",
+        help="maas: tenant key file path on edge side",
     )
     parser.add_argument(
         "--consumer-ids",
         default=None,
-        help="lwd_cluster: comma-separated consumer IDs, one per edge instance",
+        help="maas: comma-separated consumer IDs, one per edge instance",
     )
     parser.add_argument(
         "--connect-timeout",
         type=float,
         default=5.0,
-        help="lwd_cluster: edge->cloud coordination timeout (seconds)",
+        help="maas: edge->cloud coordination timeout (seconds)",
     )
     parser.add_argument(
         "--listen-host",
         default="0.0.0.0",
-        help="lwd_cluster: cloud DP coordination listen host",
+        help="maas: cloud DP coordination listen host",
     )
     parser.add_argument(
         "--gateway-url",

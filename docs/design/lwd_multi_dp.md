@@ -1,6 +1,6 @@
 # LWD 多 DP
 
-lwd_cluster（一边一云形态）拓扑可以在一个边进程后面运行多个云 DP 引擎。
+maas（一边一云形态）拓扑可以在一个边进程后面运行多个云 DP 引擎。
 本文描述边侧如何服务每条 DP 连接、云侧如何保持与集中式 DP 部署一致的行为。
 
 配套文档：[lwd_control_plane.md](lwd_control_plane.md)（ROUTER/DEALER 链路层）、
@@ -440,7 +440,7 @@ Coordinator 再唤醒其他 DP。非 MoE 独立引擎没有跨 DP wave，继续�
 1 边卡 + 2 个 TP8 云引擎（world = 17）：
 
 ```yaml
-deployment: {scene: lwd_cluster, hccl_world_size: 17, edges_num: 1, clouds_num: 1}
+deployment: {scene: maas, hccl_world_size: 17, edges_num: 1, clouds_num: 1}
 edges:
   - id: 0
     dp:
@@ -469,7 +469,7 @@ gpu_memory_utilization）。
 
 ## 范围外
 
-- `edge_share` / `lwd_cluster`（含共享云形态）：实例间共享边 rank、一个云 DP rank
+- `iaas` / `maas`（含共享云形态）：实例间共享边 rank、一个云 DP rank
   挂多条连接，仍需多 peer 控制面（见 lwd_control_plane.md 的 Roadmap）。
 - 云侧 abort 通告（单 DP 同样缺失）、peer 失联检测、云重启重连。
 - 参照分支的模型层多 DP 适配（GLM / DeepSeek-V2 边侧 norm 处理、按角色权重

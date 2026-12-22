@@ -4,7 +4,7 @@
 >
 > 基线：vllm `980cb90cf6a7430352ac7190b721dc954a8c204e`；vllm-ascend `03f15c5acb4ef3eba5a5364278d8657aaaacf864`。
 >
-> 适用范围：`scene=lwd_cluster`、`deployment.data_plane_comm=host`、UCX `in_process`、保留外部 API 网关。HCCL device 数据面的动态建组不在本文范围内；sidecar 的按连接拆除需要另行适配。
+> 适用范围：`scene=maas`、`deployment.data_plane_comm=host`、UCX `in_process`、保留外部 API 网关。HCCL device 数据面的动态建组不在本文范围内；sidecar 的按连接拆除需要另行适配。
 
 ## 1. 目标、边界与核心结论
 
@@ -505,13 +505,13 @@ sequenceDiagram
 
 动态模式继续使用现有 `lwd_config.path/role` 启动入口和拓扑 YAML 的通用块，不另建一套平行配置体系。除本文统一删除 `deployment.mode` 外，静态模式的其余解析和行为保持不变；动态模式只取消全量实例清单投影。
 
-下表覆盖本文边云 YAML 示例中的字段及动态改造直接使用的现有可选字段。“必需”以本文的 `lwd_cluster + host + API网关` 部署形态为准，不改变其他静态 scene 的既有语义。
+下表覆盖本文边云 YAML 示例中的字段及动态改造直接使用的现有可选字段。“必需”以本文的 `maas + host + API网关` 部署形态为准，不改变其他静态 scene 的既有语义。
 
 | 字段 | 必需性与默认值 | 含义、用途和约束 |
 | --- | --- | --- |
 | `lwd_config.path/role` | 启动入口必需 | 这是 `--additional-config` 中的入口字段，不是节点 YAML 内部的键；`path` 指向节点 YAML，`role=edge/cloud` 决定本节点角色。只有静态模式继续要求 `instance_id` |
 | `deployment.mode` | **删除，不再允许配置** | 当前 `LwdDeployment.mode` 被限定为只能取0，没有第二种模式，不提供有效选择；目标 YAML、静态模式和动态模式都删除它 |
-| `deployment.scene` | 必需；本文固定 `lwd_cluster` | 选择边云集群拓扑语义；`edge_share` 不属于本文动态成员设计范围。它与已删除的 `mode` 不是同一个字段 |
+| `deployment.scene` | 必需；本文固定 `maas` | 选择边云集群拓扑语义；`iaas` 不属于本文动态成员设计范围。它与已删除的 `mode` 不是同一个字段 |
 | `deployment.dynamic_membership` | 动态部署必需为 `true`；缺省按静态模式 | 显式选择动态成员解析，防止把漏写 `edges/clouds` 的静态配置误判为动态配置 |
 | `deployment.data_plane_comm` | 必需；本文固定 `host` | 使用 Host/UCX 数据面，边云是独立通信域；本文不支持 `device/HCCL` 动态建组 |
 | `deployment.data_plane_host.deployment` | 可选，默认 `in_process`；本文只用该值 | UCX transport 运行在 Engine 进程内；`sidecar` 的按连接拆除不在首期范围 |
@@ -550,7 +550,7 @@ Host 模式仍不配置 `hccl_world_size` 或 `dp[].ranks`。`deployment.mode` �
 
 ```yaml
 deployment:
-  scene: lwd_cluster
+  scene: maas
   dynamic_membership: true
   data_plane_comm: host
   data_plane_host:
@@ -585,7 +585,7 @@ dp:
 
 ```yaml
 deployment:
-  scene: lwd_cluster
+  scene: maas
   dynamic_membership: true
   data_plane_comm: host
   data_plane_host:

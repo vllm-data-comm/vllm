@@ -311,7 +311,7 @@ def engine_io_addresses(
     """Deterministic native engine IO endpoints of one attach frontend:
     ``api_bind_base_port + 2*idx`` (input ROUTER) and ``+1`` (output
     PULL) from the topology yaml's reserved band, on the route IP toward
-    the registration endpoint (the same-host edge_share model).
+    the registration endpoint (the same-host iaas model).
 
     Single source of truth for both sides: the attach command binds
     these, and the primary pre-seeds the engine's frontend list with
@@ -842,7 +842,7 @@ def create_frontend_registration_server(
     if not plan.client_count <= client_count <= LWD_API_MAX_FRONTENDS:
         raise ValueError(
             f"[LWD] API server count ({client_count}) must cover the "
-            f"edge_share frontend plan ({plan.client_count}) and stay "
+            f"iaas frontend plan ({plan.client_count}) and stay "
             f"within the reserved engine IO band ({LWD_API_MAX_FRONTENDS})"
         )
     # Bidirectional conflict check, authority side: the primary's own
@@ -1080,7 +1080,7 @@ def wait_for_attach_registrations(
     reconnect transparently (the READY re-send completes its client
     handshake). The seed derives the address from THIS host's route
     toward the registration endpoint — exact for the same-host
-    edge_share deployment (one engine host, N API frontends); a
+    iaas deployment (one engine host, N API frontends); a
     cross-host attach frontend must register inside the grace window to
     contribute its actual address."""
     registration_server.bind_engine_addresses(addresses)

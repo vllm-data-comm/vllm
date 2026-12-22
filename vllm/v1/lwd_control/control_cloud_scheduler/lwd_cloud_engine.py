@@ -839,7 +839,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         the live allowlist, the listener's route table or the MQs."""
         plane = self._lwd_control_plane
         assert isinstance(plane, LwdCloudControlPlane)
-        # In lwd_cluster each cloud engine serves only its own instance's
+        # In maas each cloud engine serves only its own instance's
         # connections (other cloud engines watch the same file and apply
         # their own). A single shared cloud with multiple DP ranks runs one
         # engine per DP: each engine must adopt only its own DP's

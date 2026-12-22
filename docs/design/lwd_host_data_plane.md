@@ -17,7 +17,7 @@ The default LWD data plane (see [lwd_data_plane.md](lwd_data_plane.md)) runs ins
 
 ```yaml
 deployment:
-  scene: lwd_cluster
+  scene: maas
   edges_num: 1
   clouds_num: 1
   data_plane_comm: host          # device | host
@@ -40,7 +40,7 @@ qos:
 
 Frontend sharing is also declared in the topology, with an optional
 `edges[].api` block (`rpc_port` on the engine primary, `attach` on the edges
-whose frontends join it). It is accepted **only in `scene: edge_share`** on
+whose frontends join it). It is accepted **only in `scene: iaas`** on
 either data plane; other scenes reject it and run one independent engine per
 instance. See [`lwd_frontend_attach.md`](lwd_frontend_attach.md) for the
 schema and a multi-edge example.
@@ -54,7 +54,7 @@ schema and a multi-edge example.
 | `dp[].data_port` | Cloud-only, required on every cloud DP in host mode; the edge never listens |
 | `deployment.hccl_world_size`, `dp[].ranks` | Must be omitted in host mode |
 
-For `scene: lwd_cluster` with host comm, `edges[].id` and `clouds[].id` are opaque non-negative identities: each role requires uniqueness, but IDs may start anywhere, contain gaps and appear in any YAML order. `instance_links` and each launch's `lwd_config.instance_id` reference these literal IDs. Other scenes and device comm retain the zero-based contiguous instance-ID contract. The `dp_idx` numbering rules are unchanged.
+For `scene: maas` with host comm, `edges[].id` and `clouds[].id` are opaque non-negative identities: each role requires uniqueness, but IDs may start anywhere, contain gaps and appear in any YAML order. `instance_links` and each launch's `lwd_config.instance_id` reference these literal IDs. Other scenes and device comm retain the zero-based contiguous instance-ID contract. The `dp_idx` numbering rules are unchanged.
 
 `submit_wait_ready_s` is not a YAML field. The bounded submit-time reconnect wait is fixed by the code constant `LWD_SUBMIT_WAIT_READY_S = 5.0` in the vllm-ascend host-channel wiring and passed only to the internal `LwdNpuUcxChannelIoConfig`.
 
@@ -173,7 +173,7 @@ Anything that needs libucp, RoCE hardware or an NPU requires verification on the
 
 ## Multi-edge and multi-cloud
 
-`edge_share` and `lwd_cluster` (the full-mesh family: one-edge-one-cloud, several edges sharing one cloud DP, or one edge reaching every cloud) are supported in host mode. Constraints:
+`iaas` and `maas` (the full-mesh family: one-edge-one-cloud, several edges sharing one cloud DP, or one edge reaching every cloud) are supported in host mode. Constraints:
 
 - one listener per cloud DP, shared by every edge connected to it;
 - edge `tensor_parallel_size=1`; cloud TP is unrestricted;

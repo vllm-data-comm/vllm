@@ -110,10 +110,10 @@ class _RecordingScheduler:
 
 
 def _payload(instances: int) -> dict[str, Any]:
-    """An N-pair edge_share host-comm topology."""
+    """An N-pair iaas host-comm topology."""
     return {
         "deployment": {
-            "scene": "edge_share",
+            "scene": "iaas",
             "edges_num": instances,
             "clouds_num": instances,
             "data_plane_comm": "host",
@@ -152,7 +152,7 @@ def _write(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _cluster_payload(edges: int, clouds: int) -> dict[str, Any]:
-    """An E×C lwd_cluster host-comm topology. The scene requires an
+    """An E×C maas host-comm topology. The scene requires an
     enabled coordination block on every instance, and every cloud DP
     carries its coordination endpoint itself (coord_port, with coord_url
     derived from it at parse time) — so the increment contract keeps
@@ -161,7 +161,7 @@ def _cluster_payload(edges: int, clouds: int) -> dict[str, Any]:
     edge."""
     return {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": clouds,
             "data_plane_comm": "host",
@@ -263,7 +263,7 @@ def test_the_runtime_probe_url_comes_from_the_cloud_dp_block() -> None:
     the complete URL the probe POSTs to) wins, otherwise it is derived
     from the DP's routable address and coord_port. There is no edge-side
     URL template to borrow a path from on this schema; a DP with no
-    coordination endpoint registers nothing (an edge_share scale cloud,
+    coordination endpoint registers nothing (an iaas scale cloud,
     by design)."""
     engine: Any = object.__new__(LwdEdgeEngineCore)
     engine._lwd_probe_manager = _RecordingProbeManager()
@@ -301,10 +301,10 @@ def test_the_runtime_probe_url_comes_from_the_cloud_dp_block() -> None:
     assert engine._lwd_probe_manager.rotation() == ((1, 0), (2, 0))
 
 
-def test_a_lwd_cluster_scale_out_teaches_the_probe_manager_the_new_cloud(
+def test_a_maas_scale_out_teaches_the_probe_manager_the_new_cloud(
     tmp_path: Path,
 ) -> None:
-    """lwd_cluster routing fix: the probe manager's target set — the
+    """maas routing fix: the probe manager's target set — the
     health rotation and the URL map — was frozen at startup, so after a
     2e1c -> 2e2c scale-out every probe (and the routing preference it
     produces) stayed pinned to cloud 0. The apply hook registers the
@@ -344,7 +344,7 @@ def test_a_lwd_cluster_scale_out_teaches_the_probe_manager_the_new_cloud(
     assert (1, 0) not in engine._lwd_serviceable_connections
 
 
-def test_a_lwd_cluster_scale_out_needs_no_existing_edge_edit(
+def test_a_maas_scale_out_needs_no_existing_edge_edit(
     tmp_path: Path,
 ) -> None:
     """R2 on this schema: adding a cloud requires NO edit to any existing
@@ -594,8 +594,8 @@ def test_the_data_plane_hook_registry_reports_and_survives_raising_hooks(
 def test_the_watch_gate_watches_only_the_shared_side_of_the_scene(
     tmp_path: Path,
 ) -> None:
-    """The shared side watches its plan: the edge engine in edge_share
-    (clouds join the running engine) — and BOTH sides in lwd_cluster,
+    """The shared side watches its plan: the edge engine in iaas
+    (clouds join the running engine) — and BOTH sides in maas,
     where every engine watches the file and applies only its own
     instance's connections. The other side always starts fresh
     with the grown yaml and never watches; device comm never watches."""
@@ -618,14 +618,14 @@ def test_the_watch_gate_watches_only_the_shared_side_of_the_scene(
     def gated(role: str, scene: str, *, host_comm: bool) -> bool:
         return engine(role, scene, host_comm=host_comm)._lwd_topology_watch_enabled()
 
-    assert gated("edge", "edge_share", host_comm=True)
-    # lwd_cluster: every engine watches (each applies its own instance).
-    assert gated("edge", "lwd_cluster", host_comm=True)
-    assert gated("cloud", "lwd_cluster", host_comm=True)
-    # The fresh side of edge_share and device comm never watch.
-    assert not gated("cloud", "edge_share", host_comm=True)
-    assert not gated("edge", "edge_share", host_comm=False)
-    assert not gated("cloud", "lwd_cluster", host_comm=False)
+    assert gated("edge", "iaas", host_comm=True)
+    # maas: every engine watches (each applies its own instance).
+    assert gated("edge", "maas", host_comm=True)
+    assert gated("cloud", "maas", host_comm=True)
+    # The fresh side of iaas and device comm never watch.
+    assert not gated("cloud", "iaas", host_comm=True)
+    assert not gated("edge", "iaas", host_comm=False)
+    assert not gated("cloud", "maas", host_comm=False)
 
 
 def test_the_cloud_engine_admits_edges_and_builds_the_data_plane(
@@ -752,13 +752,13 @@ def test_cloud_apply_adopts_only_its_own_dp_connections(
 
 
 def _shared_cloud_write(path: Path, edges: int) -> None:
-    """A shared-cloud lwd_cluster topology on the cloud host's copy of the
+    """A shared-cloud maas topology on the cloud host's copy of the
     file: N edges, one cloud, full mesh. The enabled coordination blocks
     make the cloud DP's coordination endpoint (coord_port, coord_url
     derived from it) mandatory."""
     payload = {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": 1,
             "data_plane_comm": "host",

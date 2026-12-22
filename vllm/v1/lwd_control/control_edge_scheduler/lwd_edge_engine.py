@@ -363,15 +363,15 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         assert isinstance(plane, LwdEdgeControlPlane)
         scene = self.lwd_config.topology.deployment.scene
         for connection in increment.new_connections:
-            # In lwd_cluster each edge engine serves only its own
+            # In maas each edge engine serves only its own
             # instance's connections (other engines watch the same file
-            # and apply their own). In edge_share the shared engine owns
+            # and apply their own). In iaas the shared engine owns
             # EVERY logical edge — including ones the increment adds
-            # beyond its own startup snapshot — so only lwd_cluster
+            # beyond its own startup snapshot — so only maas
             # filters, and by instance identity, never by the startup
             # connection set.
             if (
-                scene == "lwd_cluster"
+                scene == "maas"
                 and connection.connection_id.edge_id != self.lwd_config.instance_id
             ):
                 lwd_logger.error(
@@ -438,7 +438,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         the same host the control-plane DEALER dials."""
         cloud_dp = connection.cloud
         if cloud_dp.coord_url is None and cloud_dp.coord_port is None:
-            # An edge_share-scale cloud runs without a coordination block:
+            # An iaas-scale cloud runs without a coordination block:
             # no probe targeting for it, by design.
             lwd_logger.error(
                 "[LWD] probe target %s not registered: the cloud DP has no "
@@ -1154,7 +1154,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     def _lwd_gate_reason(self, request: Request) -> str | None:
         """Admission gate: None admits, a reason rejects. The request's
         source edge comes from the SCHEDULER's routing identity
-        (``_lwd_edge_id_of``: static edge_share -> the attach client_index,
+        (``_lwd_edge_id_of``: static iaas -> the attach client_index,
         standalone or dynamic edge -> the engine's instance identity) — the
         same source the
         router uses, never the request id string (the ``e<id>-`` prefix

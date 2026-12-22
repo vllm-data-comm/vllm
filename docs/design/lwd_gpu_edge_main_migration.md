@@ -314,7 +314,7 @@ NPU->NPU 必须回归：
 - 边侧执行核心位于 `vllm/v1/worker/lwd_edge/lwd_edge_execution.py`；GPU V1/V2 分别继承对应原生 runner，并共用 `LwdEdgeModelLoader` 与模型专用 builder。
 - 普通 Windows Python UT 已覆盖 host 后端构造、真实小模型 builder、V1/V2 dummy 加载、空 KV、非空 KV 拒绝、无 V2 model-state/sampler、worker 版本选择与边云版本握手。
 - vllm 的 host、模型和 V1/V2 合并回归为 16 passed，版本握手为 7 passed；Ascend 数据面与边侧回归为 156 passed，云侧 worker restart 为 4 passed。
-- Ascend 回归另有一条与本次无关的既有失败：`test_edge_share_shared_engine_owns_every_logical_edge` 的测试数据让不同地址的 cloud 使用不同 `ctrl_port`，被公共拓扑校验拒绝。本次未通过修改业务校验或测试数据掩盖它。
+- Ascend 回归另有一条与本次无关的既有失败：`test_iaas_shared_engine_owns_every_logical_edge` 的测试数据让不同地址的 cloud 使用不同 `ctrl_port`，被公共拓扑校验拒绝。本次未通过修改业务校验或测试数据掩盖它。
 - 两仓均执行变更文件 pre-commit；未运行 WSL。真机结果见第 9.4 节，不再记为“未执行 GPU/NPU 真机 ST”；第 9.2 节其余组合和故障场景仍需按矩阵回归。
 
 ### 9.4 文本场景真机验证结果
