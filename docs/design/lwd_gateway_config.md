@@ -67,7 +67,7 @@ dp:
 
 - `url` 必须是唯一的完整 HTTP(S) endpoint，包含非根路径；客户端原样 POST，不追加 `/v1/chat/completions`，也没有单独的 `path` 字段。
 - URL 不允许空白、用户信息或 fragment。启用 gateway 时必须配置 `url`。
-- 启用 gateway 时，每个 Edge 和 Cloud 实例都必须启用 coordination；Cloud 仍通过 `coord_port` 提供本 DP 的监听。
+- 启用 gateway 时，每个 Edge 和 Cloud 实例都必须启用 coordination；Cloud 仍通过 `coord_port` 提供本 DP 的监听，且每个本机 DP 的 `coord_port` 同时绑定 `listen_host` 与该 DP 的 `addr`（通配地址或相同地址不重复绑定）。
 - `coord_url` 只服务 direct 模式。gateway 模式不读取它，也不根据它选择 Cloud。
 - `coordination.source_ip`（可选）显式指定边侧 coordination HTTP（probe/activate/usage drain）的 TCP 源地址；省略时由去往网关地址的路由自动选源。显式值在拓扑解析期校验 IP 语法，并在边侧引擎启动期做本机 UDP bind 校验——地址不在本机任何接口上时拒绝启动。它只作用于 HTTP 协调面，ZMQ 控制面与数据面不受影响。
 - 平台鉴权凭证继续使用 `VLLM_LWD_CLOUD_API_KEY`，不写入拓扑 YAML。

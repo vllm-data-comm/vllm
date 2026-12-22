@@ -15,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import errno
+import ipaddress
 import json
 import queue
 import socket
@@ -692,27 +694,82 @@ def create_lwd_cloud_control_app(
     return app
 
 
-def _bind_control_sockets(host: str, cloud_dps: Any) -> list[socket.socket]:
+def _bind_control_socket(host: str, port: int, dp_idx: int) -> socket.socket:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    listener = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            try:
+                bind_ip = ipaddress.ip_address(host)
+            except ValueError:
+                pass
+            else:
+                if bind_ip.is_unspecified:
+                    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        listener.bind((host, port))
+        listener.listen(socket.SOMAXCONN)
+    except OSError as exc:
+        listener.close()
+        raise OSError(
+            exc.errno,
+            f"[LWD] cloud DP {dp_idx} coord_port {port} failed to bind on "
+            f"{host}: {exc.strerror}",
+        ) from exc
+    except BaseException:
+        listener.close()
+        raise
+    return listener
+
+
+def _bind_host_covers(bind_host: str, target: str) -> bool:
+    try:
+        bound_ip = ipaddress.ip_address(bind_host)
+        target_ip = ipaddress.ip_address(target)
+    except ValueError:
+        return bind_host == target
+    if bound_ip.is_unspecified:
+        # IPv6 wildcard sockets are explicitly bound dual-stack above.
+        return bound_ip.version == 6 or target_ip.version == 4
+    return bound_ip == target_ip
+
+
+def _control_bind_hosts(listen_host: str, dp_addr: str) -> tuple[str, ...]:
+    if _bind_host_covers(listen_host, dp_addr):
+        return (listen_host,)
+    return (listen_host, dp_addr)
+
+
+def _bind_control_sockets(host: str, cloud_dps: Any) -> list[list[socket.socket]]:
+    groups: list[list[socket.socket]] = []
     sockets: list[socket.socket] = []
+    claimed: dict[int, list[tuple[str, int]]] = {}
     try:
         for dp in cloud_dps:
             if dp.coord_port is None:
                 raise ValueError(f"cloud DP {dp.dp_idx} has no coord_port")
-            family = socket.AF_INET6 if ":" in host else socket.AF_INET
-            listener = socket.socket(family, socket.SOCK_STREAM)
-            try:
-                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                listener.bind((host, dp.coord_port))
-                listener.listen(socket.SOMAXCONN)
-            except BaseException:
-                listener.close()
-                raise
-            sockets.append(listener)
+            dp_sockets = []
+            for bind_host in _control_bind_hosts(host, dp.addr):
+                for owner_host, owner_dp in claimed.get(dp.coord_port, []):
+                    if _bind_host_covers(owner_host, bind_host) or _bind_host_covers(
+                        bind_host, owner_host
+                    ):
+                        raise OSError(
+                            errno.EADDRINUSE,
+                            f"[LWD] cloud DP {dp.dp_idx} coord_port "
+                            f"{dp.coord_port} listener {bind_host} conflicts with "
+                            f"DP {owner_dp} on {owner_host}",
+                        )
+                listener = _bind_control_socket(bind_host, dp.coord_port, dp.dp_idx)
+                sockets.append(listener)
+                dp_sockets.append(listener)
+                claimed.setdefault(dp.coord_port, []).append((bind_host, dp.dp_idx))
+            groups.append(dp_sockets)
     except BaseException:
         for listener in sockets:
             listener.close()
         raise
-    return sockets
+    return groups
 
 
 @dataclass
@@ -908,8 +965,8 @@ def start_lwd_cloud_control_server(
 
     async def serve_all() -> None:
         tasks = [
-            asyncio.create_task(server.serve(sockets=[listener]))
-            for server, listener in zip(servers, sockets, strict=True)
+            asyncio.create_task(server.serve(sockets=dp_sockets))
+            for server, dp_sockets in zip(servers, sockets, strict=True)
         ]
         try:
             while not all(server.started for server in servers):
@@ -962,9 +1019,10 @@ def start_lwd_cloud_control_server(
 
             loop.call_soon_threadsafe(request_shutdown)
         server_thread.join(timeout=_SERVER_STOP_TIMEOUT)
-        for listener in sockets:
-            with contextlib.suppress(OSError):
-                listener.close()
+        for dp_sockets in sockets:
+            for listener in dp_sockets:
+                with contextlib.suppress(OSError):
+                    listener.close()
 
     if not ready.wait(timeout=_SERVER_START_TIMEOUT):
         close()
@@ -975,9 +1033,13 @@ def start_lwd_cloud_control_server(
             startup_errors[0]
         )
     atexit.register(close)
+    bound_hosts = {
+        dp.dp_idx: [listener.getsockname()[0] for listener in dp_sockets]
+        for dp, dp_sockets in zip(local_dps, sockets, strict=True)
+    }
     lwd_file_logger.info(
         "[LWD] cloud control HTTP ready on %s ports=%s cloud_id=%s dp_size=%d mode=%s",
-        coord_cfg.listen_host,
+        bound_hosts,
         [dp.coord_port for dp in local_dps],
         lwd_config.instance.name or lwd_config.instance.id,
         len(local_dps),

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import queue
+import socket
 import time
 from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
@@ -18,9 +19,11 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from vllm.config.lwd.topology import LwdDP
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_control import (
     LwdCloudControlBridge,
     LwdCloudControlProcessor,
+    _bind_control_sockets,
     create_lwd_cloud_control_app,
     start_lwd_cloud_control_server,
 )
@@ -563,6 +566,64 @@ async def test_http_endpoints_require_valid_probe_nonce(
             assert response.status_code == 400
     assert command_queues[0].empty()
     assert bridge.registration("e2-r") is None
+
+
+def _unused_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("0.0.0.0", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_bind_control_sockets_listens_on_listen_host_and_dp_addr() -> None:
+    port = _unused_tcp_port()
+    dp = LwdDP(dp_idx=0, addr="127.0.0.2", coord_port=port)
+
+    groups = _bind_control_sockets("127.0.0.1", (dp,))
+
+    try:
+        assert len(groups) == 1
+        assert {listener.getsockname()[:2] for listener in groups[0]} == {
+            ("127.0.0.1", port),
+            ("127.0.0.2", port),
+        }
+    finally:
+        for group in groups:
+            for listener in group:
+                listener.close()
+
+
+@pytest.mark.parametrize(
+    ("listen_host", "dp_addr"),
+    [("0.0.0.0", "127.0.0.2"), ("127.0.0.2", "127.0.0.2")],
+)
+def test_bind_control_sockets_skips_already_covered_dp_addr(
+    listen_host: str, dp_addr: str
+) -> None:
+    port = _unused_tcp_port()
+    dp = LwdDP(dp_idx=0, addr=dp_addr, coord_port=port)
+
+    groups = _bind_control_sockets(listen_host, (dp,))
+
+    try:
+        assert len(groups) == 1
+        assert [listener.getsockname()[:2] for listener in groups[0]] == [
+            (listen_host, port)
+        ]
+    finally:
+        for group in groups:
+            for listener in group:
+                listener.close()
+
+
+def test_bind_control_sockets_reports_conflicting_dp_listener() -> None:
+    port = _unused_tcp_port()
+    dps = (
+        LwdDP(dp_idx=0, addr="127.0.0.2", coord_port=port),
+        LwdDP(dp_idx=1, addr="127.0.0.3", coord_port=port),
+    )
+
+    with pytest.raises(OSError, match="cloud DP 1"):
+        _bind_control_sockets("127.0.0.1", dps)
 
 
 def test_any_dp_bind_failure_fails_whole_server_startup(

@@ -118,7 +118,7 @@ LwdConnectionId(edge_id, cloud_id, dp_idx)
 - 云 `LwdCoordination` 保留 `enabled/listen_host`、认证、超时和 MM-ABI 等共享配置。
 - 边 `LwdCoordination` 不再配置 `control_url/control_url_map`，而是根据链接的云 DP 自动派生候选表。
 - **`instance_links` 改为可选。** 未配置时，对所有场景都按现有 `edges × clouds` 自动派生全互联；显式配置时完全使用配置值，不自动补链。生成或读取后的规范化连接表继续供候选展开、ZMQ、HCCL 和拓扑 digest 使用。
-- 云监听地址为 `listen_host:coord_port`；边访问地址为 `coord_url`。
+- 云每个本机 DP 的 `coord_port` 同时绑定 `listen_host` 和该 DP 的 `addr`；`listen_host` 为 `0.0.0.0`/`::` 等通配地址时已覆盖对应的 `dp.addr`，不重复绑定。边访问地址为 `coord_url`。
 - `coord_url` 未配置时默认由 `http(s)://dp.addr:coord_port` 派生；NAT、DNS、代理或不同地址族场景显式配置 `coord_url`。
 - 边侧可选配置 `coordination.source_ip` 显式指定 coordination HTTP 的 TCP 源地址；省略时内核按去往 `coord_url` 的路由自动选源。显式值必须在拓扑解析期通过 IP 语法校验，并在边侧引擎启动期通过本机 UDP bind 校验；只作用于 HTTP 协调面，ZMQ 控制面与数据面不受影响。`source_ip` 是机器本地字段，多实例共享的 YAML 锚点块不能一并复用同一取值，须逐实例按本机地址配置。
 - 有网关时，多个 DP 可以共享同一个 `coord_url`，其外部端口可以与各 DP 的 `coord_port` 不同。网关必须按 `cloud_id/dp_idx` 请求头确定性转发到对应 DP 的后端地址，不能随机或轮询选择后端。
