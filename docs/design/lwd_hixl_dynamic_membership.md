@@ -2,9 +2,9 @@
 
 > 状态：**控制面与 CPU/fake-HIXL/fake-NPU 实现及测试阶段，尚未完成真实 HIXL/NPU、性能或长稳验证**。本文区分当前实现与验收要求，不能把源码路径或模拟测试视为真机可用。
 >
-> 代码基线：vllm `405a1a4521`、vllm-ascend `b694985879`，均来自 `feat/lwd-dynamic-membership` 基线；四个实现工作树统一使用 `feat/lwd-hixl-dynamic-membership`，所有改动保持未提交。
+> 代码基线：vllm `93c2a90811`、vllm-ascend `7760e33d7`，均来自 `feat/lwd-hixl-dynamic-membership`；原始实现分别基于 `feat/lwd-dynamic-membership` 的 vllm `405a1a4521`、vllm-ascend `b694985879`。
 >
-> HIXL/HCOMM 实现基线：HIXL `e390da6b`、HCOMM `d7880ce0e`，来自 Hybrid demo 的 `feature/host-device-hybrid-v1`。源码核查已确认混合 matcher、910B 白名单、Hybrid QP 和完成内存支持存在，本次两个底层仓不新增修改；双机能力仍以真机验收为准。
+> HIXL/HCOMM 实现基线：HIXL `74ee2367973af9dd128aa2649a6c40a0064b364d`、HCOMM `735605dedacb75e862432e78925232206fa1609b`，与 `hixl_demo` main 的 `versions.env` 一致，来自 Hybrid `feature/host-device-hybrid-v1`。HIXL 本次仅修复 UT 的 HCCN `Access` mock；HCOMM 本次补充 Hybrid RA connect 自愈与 Notify drain 修复，不改变 LWD 使用的 Python API。混合 matcher、910B 白名单、Hybrid QP 和完成内存支持沿用既有实现；LWD 数据面仍以真机验收为准。
 >
 > 目标部署使用官方 Python `Hixl()` binding、`connect_async/get_async_connect_status`、`transfer_async/get_transfer_status`、`send_notify/get_notifies`、`BufferPool="0:0"` 和 `MEM_DEVICE` arena。LWD 按 HIXL CS 的地址与内存交换格式构造/校验 arena MD，不依赖旧 `HixlCS`、`export_local_md/import_remote_md` 或 `LocalCommRes.version="1.3"` API。环境版本与硬件能力以部署检查和第 13.3 节验收为准。
 >
@@ -85,7 +85,7 @@
 
 ### 2.3 固定基线的真实 API 与复用边界
 
-本次直接复用 HIXL `e390da6b`、HCOMM `d7880ce0e`。下表是当前源码核查结果，不代表双机硬件验证已通过。
+本次适配固定使用 HIXL `74ee2367`、HCOMM `735605de`。下表是当前源码核查结果；demo 四相传输通过只覆盖其自身路径，不代表 LWD 动态数据面已经通过真机验收。
 
 | 能力 | 源码事实 | 当前 LWD 用法与边界 |
 | --- | --- | --- |
@@ -93,13 +93,13 @@
 | arena MD 与建链 | HIXL CS 通过地址建立连接并交换内存；当前 binding 提供 `connect_async/get_async_connect_status`，没有本设计旧稿所述的 MD import 调用 | LWD 构造并校验 `{"version":"1.0","engine_name":"IP:port","listen_info":"IP:port","mem":[{"addr":...,"size":...}]}`。边对 `remote_engine=listen_info` 异步建链，再轮询 `CONNECTED` |
 | Host/Device 选路 | `endpoint_matcher.cc` 的 `TryMatchRoceHybrid` 在 `enable_host_device_hybrid=true` 时接受 host↔device，原生匹配优先 | 边 `roce:host`，云 `roce:device`，双端业务 arena 都是 `MEM_DEVICE`。配置失败显式报错，不改用 Host DDR 或 HCCL |
 | 910B 与 Hybrid 通路 | HCOMM `cpu_roce_endpoint.cc` 白名单含 910B/950/960；`host_cpu_roce_channel.cc` 包含 Hybrid capability、QP、MR 描述符和按地址区间选 buffer | 复用现有基线。实际硬件的 HBM pin/MR、P2P DMA、QP 互通和设备可见性必须真机验证 |
-| HIXL Host 调用路径 | `src/hixl/cs/hixl_cs_client.cc` 经 `HcommProxy::ReadNbiOnThread/WriteNbiOnThread` 发起传输，`BatchTransferTask` 后执行 `ChannelFenceOnThread`；`endpoint.cc` 使用 `exchangeAllMems=true` | 不修改底层仓。Host 控制/完成内存不是 Tensor payload staging |
+| HIXL Host 调用路径 | `src/hixl/cs/hixl_cs_client.cc` 经 `HcommProxy::ReadNbiOnThread/WriteNbiOnThread` 发起传输，`BatchTransferTask` 后执行 `ChannelFenceOnThread`；`endpoint.cc` 使用 `exchangeAllMems=true` | 复用固定版本。Host 控制/完成内存不是 Tensor payload staging |
 | 业务与完成内存 | HIXL 内部创建带 `_hixl_builtin_host_trans_flag` tag 的 completion MR/tag，与业务 payload MR 交换 | LWD 每 Engine 只注册一个业务 arena；内建 completion 由 HIXL 管理，不写入 LWD YAML 或业务 MD |
 | 状态查询 | `comm_engine.cc` 的批量 `GetTransferStatus` 返回 `UNSUPPORTED`；单笔 `get_transfer_status` 可用 | 当前逐 request 收割 `COMPLETED/TIMEOUT/FAILED`，不调用批量接口 |
 | Client/session 绑定 | `send_notify` 发送后同步等待 NotifyAck；`get_notifies` 返回 `(name, notify_msg)` | 边 CONNECTED 后将真实 Client 名与 session 发到云，云据此调用 `disconnect(client_engine)`。LWD 用单线程 executor 异步执行同步 binding，零超时轮询只查询 future |
 | 共享 Server 多 peer | HIXL 可以按 Client 名管理 peer 和断开单个 Client | 云共享 Server Engine，删除连接只断开该 Client，不 finalize Engine；动态多 peer 和长稳仍需实测 |
 
-`hixl_d2rd_multiproc_sample.py` 的单 peer Device/Device 示例不能证明动态多 peer，也不能证明一体机 Host RoCE 与 A2/A3 Device RoCE 的混合通路。HIXL 文档/demo 的可见性依据仍须与当前固定版本及 LWD NPU stream/event 接缝一起复验。
+`hixl_d2rd_multiproc_sample.py` 的单 peer Device/Device 示例不能证明动态多 peer，也不能证明一体机 Host RoCE 与 A2/A3 Device RoCE 的混合通路。2026-12-21 交接记录中的 Hybrid demo 已在两组机器对完成四相 HBM READ/WRITE；其 `peer.py::verify_tensor` 明确记录了 RDMA wire completion 后本地 NPU 读取可见性可能滞后约 60–200ms，并以有界全量校验轮询验收。该结果支持底层混合通路，但不能证明 LWD 当前 NPU stream/event 接缝已覆盖同一可见性窗口，也不能把 demo 的全量 Tensor 轮询直接作为生产热路径方案。
 
 ## 3. 候选方案比较
 
@@ -377,7 +377,7 @@ producer source-ready event
 - 当前逐 request 调用 `get_transfer_status`；HIXL 的批量 `GetTransferStatus` 在该基线返回 `UNSUPPORTED`。终态后清除本地 req，迟到重复 notice 幂等处理。
 - `LwdHixlTransferEvent` 是 CPU 完成句柄，不能冒充 NPU stream fence。接收/复制路径另使用 NPU event 与 consumer stream 依赖；`recv future` 只有在 descramble、目标复制和 `stage_segments` 完成并记录 event 后才成功。
 - UP `send future` 表示本地源窗口可复用；DOWN `send future` 表示云源窗口已收到 READ ACK、可复用。二者都不表示请求已被对端业务消费。
-- **未验证边界**：当前接收侧在 HIXL COMPLETED 后调度 NPU record/copy，没有独立实现的 RDMA→NPU stream visibility fence。HIXL 文档/demo 只支持等待 COMPLETED 后校验 NPU 数据的验收方法，尚不能证明本接缝在所有目标设备上足够；第 13.3 节必须在真机验证，不能用固定 sleep 或 fake event 替代。
+- **未验证边界**：当前接收侧在 HIXL COMPLETED 后调度解扰、NPU record/copy，没有独立实现的 RDMA→NPU stream visibility fence。Hybrid demo 已观察到 COMPLETED 后约 60–200ms 的 NPU 读取可见性延迟，因此本接缝是否足够必须在 LWD 真机路径复验；第 13.3 节不能用固定 sleep、全量 payload 轮询或 fake event 替代确定性的生产同步机制。
 
 ### 6.4 云 UP 的 Host 留存与 HBM 占用边界
 
@@ -644,7 +644,7 @@ sequenceDiagram
 | `lwd_hixl_engine.py` | 官方 `Hixl()` binding 薄封装；边 `IP:-N`、云 `IP:正端口`、`roce:host/device`、`BufferPool="0:0"`、`MEM_DEVICE` arena、异步连接、逐 request 状态查询和 Notify |
 | `lwd_hixl_arena.py` | 固定 HBM arena 视图、主 payload 与 aux pack、窗口地址/边界校验 |
 | `lwd_hixl_channels.py` | 每 peer 传输状态、窗口占用、有界 pending/seen、source/copy event、逐 request completion 和失败封闭 |
-| `lwd_hixl_transfer_queue.py` | 继承公共 FIFO，实现 UP_GRANT/WRITE、DOWN_READY/READ/ACK、NPU copy 与云 Host staging future |
+| `lwd_hixl_transfer_queue.py` | 继承公共 FIFO 和发送快照/加扰，实现 UP_GRANT/WRITE、DOWN_READY/READ/ACK、接收解扰、NPU copy 与云 Host staging future |
 | `lwd_hixl_runtime.py` | 云共享 Server、边独立 Client、endpoint MD、Notify Client/session 绑定、有界通知队列、后台绑定任务和逐连接释放 |
 
 其他接缝：
@@ -658,7 +658,7 @@ sequenceDiagram
 
 ### 9.3 HIXL/HCOMM：固定基线复用结论
 
-本分支 HIXL、HCOMM 两仓没有代码改动。源码核查未发现需要为当前 LWD 接口再移植的确定缺口；LWD 经 vllm-ascend 后端调用官方 `Hixl()` API，不增加 `base_comm` 适配壳。`base_comm` 仅指 HCOMM 仓内已有基础通信目录。
+本分支依赖 HIXL `74ee2367` 和 HCOMM `735605de` 的修复版本。近期 HIXL 变更为 tests-only，HCOMM 的 Hybrid RA connect 自愈与 Notify drain 修复不改变上层调用签名或 v2 协议字段；LWD 经 vllm-ascend 后端调用官方 `Hixl()` API，不增加 `base_comm` 适配壳。`base_comm` 仅指 HCOMM 仓内已有基础通信目录。
 
 | 位置 | 已确认的源码能力与验收边界 |
 | --- | --- |
@@ -846,7 +846,7 @@ max_peers_per_endpoint = 8 时，每个云 DP/TP Server Engine 的业务窗口�
 | 基本传输 | 边 `roce:host`、云 `roce:device`，双端 MR 均为 `MEM_DEVICE`；UP WRITE、DOWN READ 做全窗口图案校验；连续多 seqno、aux 和最大窗口无错位、无旧数据 |
 | HBM 直传 | 910B Host NIC 成功 pin/MR 并通过 PCIe/P2P DMA 访问本机 HBM；Host NIC QP ↔ A2/A3 Device NIC QP 正常；双端全量 NPU 校验通过；无一体机 D2H/H2D、Host DDR payload staging 或 HCCL 额外中转 |
 | Hybrid 双 MR | 缺失/重复/错误 completion tag、非零 offset、跨 WR 上限、尾块、地址溢出和非法 mem type 正确处理；payload 与内建 completion 两个 MR 均正确交换，READ/WRITE 不依赖 buffer 0；`exchangeAllMems=false` 的 HCCL 回归通过 |
-| 可见性 | 高频生产/消费下无固定 sleep；等待 HIXL COMPLETED 后由消费者 event 校验完整数据，双向实际 UP/DOWN 均通过。当前无独立双向 probe，fake event 不作为此项证据 |
+| 可见性 | 高频生产/消费下无固定 sleep；等待 HIXL COMPLETED 后由消费者 event 校验完整数据，双向实际 UP/DOWN 均通过，并记录从 COMPLETED 到完整 NPU 数据可见的延迟，复核 demo 的约 60–200ms 窗口。若当前 event 接缝不能保证消费者看到完整数据，必须先实现确定性的生产同步机制；当前无独立双向 probe，demo 的全量轮询和 fake event 均不作为此项证据 |
 | 纯 Client | 同机多边和多云 DP 同时运行；边每连接使用 `IP:-N` 且无 LWD/HIXL 入站 listener；云每 DP 每 TP rank 的 listener/arena 独立 READY，MD 的 `engine_name/listen_info` 与描述一致；Host/Device 通信资源和 Worker 地址上报正确 |
 | 端点均衡 | 各 DP 分别验证最小连接数分配、同级前序选择和边数超过 TP 数后的共享；删除高负载 rank 上的边后，新边补到释放位置；既有 peer 的 rank/session 不变且无需重连，网络闪断同 boot 回到原 rank |
 | 动态增删 | 同一边 Engine 同时保持多个云 DP peer，新边、新云、不同 DP 数、同机多云、跨机多 DP；100 次增删后 peer/窗口/stream/event/MQ/账本无泄漏 |
@@ -868,7 +868,7 @@ max_peers_per_endpoint = 8 时，每个云 DP/TP Server Engine 的业务窗口�
 
 | 阶段 | 交付门槛 |
 | --- | --- |
-| D0：混合 HBM 直传前置能力，待真机验收 | 固定基线已有 HIXL matcher、910B 白名单、payload+内建 completion 和 Device responder 通路；完成 910B Host NIC ↔ A2/A3 Device NIC 双向原始 HBM READ/WRITE、可见性和无 Host payload 中转验收；原 HCCL 回归通过 |
+| D0：混合 HBM 直传前置能力，demo 四相通过、LWD 接缝待真机 | 固定基线已有 HIXL matcher、910B 白名单、payload+内建 completion 和 Device responder 通路；demo 已完成两组机器对的双向原始 HBM READ/WRITE，LWD 仍需验收可见性、无 Host payload 中转和原 HCCL 回归 |
 | D1：中性控制面与 v2 协议，当前 CPU 实现 | 配置/协议/fake backend UT；现有 Host 动态路径和静态路径回归；基线无关失败单独记录 |
 | D2：单连接 HIXL 数据面，当前 fake 实现、待真机 | 在 D0 混合通路上验收固定 arena、UP/DOWN、future/event 和云侧 Host staging；当前没有独立双向 probe |
 | D3：动态生命周期 | 多边多云、增删、重连、异常 fencing、QUARANTINED 和100次增删通过 |
@@ -887,7 +887,7 @@ max_peers_per_endpoint = 8 时，每个云 DP/TP Server Engine 的业务窗口�
 5. **真实数据可见性验收**：HIXL connect/heartbeat 不等于业务可用。当前 READY 不含独立双向 probe；生产前必须完成真实 READ/WRITE 和 NPU 数据校验，尤其验证 COMPLETED 后接收 stream/copy 的设备可见性。
 6. **滚动版本与固定基础协议**：共同协议版本和 capability digest 保证正确性；允许实现相同 v2 的边云代码版本不同，并明确 Host 到 HIXL 的受控切换步骤。首期不引入可选功能或空扩展字段。
 7. **DP 内最小负载 sticky 分配**：每个 TP rank 提供独立 HIXL endpoint，新连接选择未释放租约最少的 rank，同级取前；释放位置可复用，同 boot 重连保持原 rank，成员增删不迁移既有 peer。代价是每 DP 需要 TP 数量套 listener、端口和 arena，以及每 DP 的分配状态。
-8. **复用固定 HIXL/HCOMM 基线**：边每连接 Client 使用 `IP:-N`，云共享 Server 使用 `IP:正端口`；PREPARE 只下发 MD 和窗口分配。已核查 `roce:host ↔ roce:device` matcher、HCOMM 910B 白名单和 Hybrid payload/内建 completion 通路存在，本次两个底层仓不改代码，不增加 LWD 适配壳。真实硬件能力与通用多 MR 扩展分别验收、评审。
+8. **复用固定 HIXL/HCOMM 基线**：边每连接 Client 使用 `IP:-N`，云共享 Server 使用 `IP:正端口`；PREPARE 只下发 MD 和窗口分配。依赖版本固定为 HIXL `74ee2367`、HCOMM `735605de`，包含近期 tests-only 与 Hybrid 连接/Notify 修复；上层 API 和协议无需随这些内部修复变更，也不增加 LWD 适配壳。真实硬件能力与通用多 MR 扩展分别验收、评审。
 9. **标准 A2/A3 保持静态 HCCL**：A2/A3 ↔ A2/A3 继续使用原 `data_plane_comm: device`，不迁移 HIXL、不增加动态建链；HIXL/HCOMM 混合改造必须回归这条原路径。
 
 综合现有代码接缝和 HIXL 约束，推荐按方案 A 推进：**动态成员控制面保持统一，标准 A2/A3 静态 HCCL 和各侧原生 HCCL 保持原语义；先交付 910B Host RoCE ↔ A2/A3 Device RoCE 的 HBM 直传前置能力，再以独立 peer、固定 HBM arena 和显式窗口协议接入 vllm-ascend。**
