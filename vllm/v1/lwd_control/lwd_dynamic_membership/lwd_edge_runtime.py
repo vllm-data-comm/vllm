@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from vllm.lwd_logger import lwd_logger
 from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import (
     lwd_ctrl_dp_source,
     lwd_ctrl_http_source,
@@ -31,13 +32,16 @@ from .lwd_edge_driver import (
     LwdEdgeRuntimeConnector,
 )
 from .lwd_protocol import LwdConnectionKey
-from .lwd_sessions import LwdEdgeMembership
+from .lwd_sessions import LwdEdgeMembership, LwdMembershipError
 
 if TYPE_CHECKING:
-    from vllm.config.lwd import LwdConnectionId, LwdDPConnection
+    from vllm.config.lwd import LwdConfig, LwdConnectionId, LwdDPConnection
     from vllm.v1.lwd_control.control_edge_scheduler.lwd_edge_engine import (
         LwdEdgeEngineCore,
     )
+
+
+_STARTUP_DISCOVERY_TIMEOUT_S = 30 * 60
 
 
 def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
@@ -275,6 +279,51 @@ class LwdEdgeRuntimeAdapter:
         )
 
 
+def lwd_wait_for_cloud(lwd_config: LwdConfig) -> None:
+    """Retry empty and conflicting scans before Engine launch."""
+    discovery = lwd_config.topology.discovery
+    assert discovery is not None
+    source_addr = lwd_ctrl_http_source(lwd_config)
+    scanner = LwdCloudScanner(discovery, partial(lwd_get_json, source_addr=source_addr))
+    started = time.monotonic()
+    deadline = started + _STARTUP_DISCOVERY_TIMEOUT_S
+    lwd_logger.info(
+        "Waiting for cloud discovery cidrs=%s ports=%s timeout=%ds",
+        discovery.cloud_cidrs,
+        discovery.coord_ports,
+        _STARTUP_DISCOVERY_TIMEOUT_S,
+    )
+    attempt = 0
+    while time.monotonic() < deadline:
+        attempt += 1
+        # Finish the whole scan to detect conflicting cloud identities.
+        try:
+            clouds = scanner.scan_once()
+        except LwdMembershipError:
+            lwd_logger.exception("[LWD] cloud discovery failed")
+            clouds = ()
+        now = time.monotonic()
+        if now >= deadline:
+            break
+        if clouds:
+            lwd_logger.info(
+                "Discovered clouds=%s attempt=%d elapsed=%.1fs",
+                [cloud.cloud_name for cloud in clouds],
+                attempt,
+                now - started,
+            )
+            return
+        lwd_logger.info(
+            "No cloud discovered attempt=%d remaining=%.1fs", attempt, deadline - now
+        )
+        time.sleep(min(discovery.scan_interval_s, deadline - now))
+    raise TimeoutError(
+        f"Dynamic edge startup timed out: no successful cloud scan within "
+        f"{_STARTUP_DISCOVERY_TIMEOUT_S}s after {attempt} scans; "
+        f"cidrs={discovery.cloud_cidrs} ports={discovery.coord_ports}"
+    )
+
+
 def lwd_start_edge_discovery(
     engine: LwdEdgeEngineCore,
 ) -> tuple[LwdEdgeRuntimeConnector, LwdEdgeDiscoveryService]:
@@ -304,21 +353,10 @@ def lwd_start_edge_discovery(
         submit,
         timeout_s=discovery.connect_timeout,
         command_timeout_s=command_timeout_s,
-        post_json=(
-            partial(lwd_post_json, source_addr=source_addr)
-            if source_addr
-            else lwd_post_json
-        ),
+        post_json=partial(lwd_post_json, source_addr=source_addr),
     )
     membership = LwdEdgeMembership(name, uuid.uuid4().hex)
-    scanner = LwdCloudScanner(
-        discovery,
-        (
-            partial(lwd_get_json, source_addr=source_addr)
-            if source_addr
-            else lwd_get_json
-        ),
-    )
+    scanner = LwdCloudScanner(discovery, partial(lwd_get_json, source_addr=source_addr))
     service = LwdEdgeDiscoveryService(
         LwdEdgeDiscovery(
             scanner,
@@ -332,8 +370,8 @@ def lwd_start_edge_discovery(
         scan_interval_s=discovery.scan_interval_s,
         missing_retry_max_seconds=discovery.missing_retry_max_seconds,
     )
-    logging.getLogger(__name__).info(
-        "[LWD] dynamic edge timeouts discovery_http=%.1fs "
+    lwd_logger.info(
+        "Dynamic edge timeouts discovery_http=%.1fs "
         "handshake=%.1fs command=%.1fs release=%.1fs",
         discovery.connect_timeout,
         engine.lwd_config.topology.control_plane.handshake_timeout_s,
