@@ -54,7 +54,9 @@ def control_module(monkeypatch: pytest.MonkeyPatch) -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     lwd_logger_module = ModuleType("vllm.lwd_logger")
-    lwd_logger_module.lwd_logger = init_logger("lwd-test")
+    lwd_logger_module.__dict__.update(
+        lwd_logger=init_logger("lwd-test"), lwd_file_logger=init_logger("lwd-test.file")
+    )
     monkeypatch.setitem(sys.modules, "vllm.lwd_logger", lwd_logger_module)
     probe_name = "vllm.v1.lwd_control.control_cloud_scheduler.prefix.lwd_probe_answer"
     probe_spec = importlib.util.spec_from_file_location(

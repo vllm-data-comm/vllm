@@ -261,9 +261,20 @@ class CoreEngineProcManager:
         # below are spawned, so they and their workers inherit the same stamp.
         init_lwd_run_stamp()
         context = get_mp_context()
-        coordination = getattr(
-            getattr(vllm_config, "lwd_config", None), "coordination", None
-        )
+        lwd_config = getattr(vllm_config, "lwd_config", None)
+        if (
+            lwd_config is not None
+            and lwd_config.role == "edge"
+            and lwd_config.topology.dynamic_membership
+        ):
+            # Wait before spawning engines/frontends so their READY timeouts
+            # do not include the initial cloud discovery window.
+            from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_edge_runtime import (
+                lwd_wait_for_cloud,
+            )
+
+            lwd_wait_for_cloud(lwd_config)
+        coordination = getattr(lwd_config, "coordination", None)
         if (
             cloud_control_command_queue is None
             and cloud_control_event_queue is None
