@@ -44,6 +44,7 @@ HEADER_CLOUD_ID = "X-Edge-Cloud-Cloud-Id"
 HEADER_PROMPT_TOKENS = "X-Edge-Cloud-Prompt-Tokens"
 HEADER_ENGINE_INDEX = "X-Edge-Cloud-Engine-Index"
 HEADER_PROBE_NONCE = "X-Lwd-Probe-Nonce"
+HEADER_PLACEMENT_ONLY = "X-Edge-Cloud-Placement-Only"
 HEADER_USAGE_EXECUTION_TIMEOUT_MS = "X-Lwd-Usage-Execution-Timeout-Ms"
 
 _PROBE_RESULT_HEADERS = {
@@ -124,6 +125,7 @@ class LwdPrefixManifest:
     block_size: int
     full_block_hashes: tuple[bytes, ...]
     tail_hash: bytes | None = None
+    placement_only: bool = False
 
     def __post_init__(self) -> None:
         if not self.request_id:
@@ -132,6 +134,8 @@ class LwdPrefixManifest:
             raise ValueError("prompt_tokens must not be negative")
         if self.block_size <= 0:
             raise ValueError("block_size must be positive")
+        if self.placement_only:
+            return
         expected_blocks = self.prompt_tokens // self.block_size
         if len(self.full_block_hashes) != expected_blocks:
             raise ValueError(
@@ -151,6 +155,8 @@ class LwdPrefixManifest:
         return len(self.full_block_hashes)
 
     def to_messages(self) -> list[dict[str, str]]:
+        if self.placement_only:
+            return []
         messages = [
             {"role": "user", "content": BLOCK_HASH_PREFIX + encode_digest(d)}
             for d in self.full_block_hashes
@@ -170,12 +176,15 @@ class LwdPrefixManifest:
         ``prompt_tokens`` travels only in headers because gateway DTO
         conversion strips non-standard body fields. It is therefore part of
         the manifest rather than caller-supplied metadata."""
-        return {
+        headers = {
             HEADER_PROTOCOL: PROTOCOL_VERSION,
             HEADER_REQUEST_ID: self.request_id,
             HEADER_BLOCK_SIZE: str(self.block_size),
             HEADER_PROMPT_TOKENS: str(self.prompt_tokens),
         }
+        if self.placement_only:
+            headers[HEADER_PLACEMENT_ONLY] = "1"
+        return headers
 
     @classmethod
     def from_openai_request(
@@ -200,6 +209,27 @@ class LwdPrefixManifest:
         except ValueError as exc:
             raise ValueError("edge-cloud block size must be an integer") from exc
 
+        placement_only = normalized_headers.get(HEADER_PLACEMENT_ONLY.lower()) == "1"
+        # Read prompt_tokens only from headers because gateways may strip
+        # non-standard body fields. Require strict ASCII decimal digits:
+        # int() also accepts signs, whitespace, underscores, and non-ASCII
+        # digits, which would weaken manifest length/hash consistency checks.
+        prompt_tokens_raw = normalized_headers.get(HEADER_PROMPT_TOKENS.lower())
+        if prompt_tokens_raw is None:
+            raise ValueError(f"missing required header {HEADER_PROMPT_TOKENS}")
+        if not (prompt_tokens_raw.isascii() and prompt_tokens_raw.isdecimal()):
+            raise ValueError(f"{HEADER_PROMPT_TOKENS} must be a non-negative integer")
+        prompt_tokens_value = int(prompt_tokens_raw)
+        if placement_only:
+            return cls(
+                request_id=request_id,
+                prompt_tokens=prompt_tokens_value,
+                block_size=block_size,
+                full_block_hashes=(),
+                tail_hash=None,
+                placement_only=True,
+            )
+
         messages = body.get("messages")
         if not isinstance(messages, list):
             raise ValueError("messages must be a list")
@@ -222,16 +252,6 @@ class LwdPrefixManifest:
             else:
                 raise ValueError("message content is not an edge-cloud hash")
 
-        # Read prompt_tokens only from headers because gateways may strip
-        # non-standard body fields. Require strict ASCII decimal digits:
-        # int() also accepts signs, whitespace, underscores, and non-ASCII
-        # digits, which would weaken manifest length/hash consistency checks.
-        prompt_tokens_raw = normalized_headers.get(HEADER_PROMPT_TOKENS.lower())
-        if prompt_tokens_raw is None:
-            raise ValueError(f"missing required header {HEADER_PROMPT_TOKENS}")
-        if not (prompt_tokens_raw.isascii() and prompt_tokens_raw.isdecimal()):
-            raise ValueError(f"{HEADER_PROMPT_TOKENS} must be a non-negative integer")
-        prompt_tokens_value = int(prompt_tokens_raw)
         return cls(
             request_id=request_id,
             prompt_tokens=prompt_tokens_value,

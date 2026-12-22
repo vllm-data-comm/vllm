@@ -24,7 +24,11 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_probe_runtime import (
     LwdProbeRuntime,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
-from vllm.v1.lwd_control.lwd_comm.lwd_prefix import PROBE_HEADROOM_S, LwdProbeResult
+from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    PROBE_HEADROOM_S,
+    LwdPrefixManifest,
+    LwdProbeResult,
+)
 from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import validate_source_ip
 
 
@@ -186,10 +190,11 @@ class LwdEdgeProbeManager:
         if client is not None:
             return client
         coordination = self._vllm_config.lwd_config.coordination
+        tenant_key = None if coordination.placement_only else self._key()
         client = LwdEdgePrefixClient(
             self._targets[target],
             block_size,
-            self._key(),
+            tenant_key,
             consumer_id=coordination.consumer_id,
             connect_timeout=coordination.connect_timeout,
             processor_fingerprint=self._processor_fingerprint,
@@ -273,11 +278,23 @@ class LwdEdgeProbeManager:
                 self._vllm_config.cache_config.block_size,
             )
             client = self._client(target, block_size)
-            manifest = client.build_manifest(
-                request.request_id,
-                list(request.prompt_token_ids),
-                media_items=media_items,
-            )
+            if placement_only:
+                manifest = LwdPrefixManifest(
+                    request_id=request.request_id,
+                    prompt_tokens=len(request.prompt_token_ids),
+                    block_size=block_size,
+                    full_block_hashes=(),
+                    tail_hash=None,
+                    placement_only=True,
+                )
+                chain = None
+            else:
+                manifest = client.build_manifest(
+                    request.request_id,
+                    list(request.prompt_token_ids),
+                    media_items=media_items,
+                )
+                chain = list(manifest.full_block_hashes)
             try:
                 result = await client.probe(
                     session,
@@ -291,7 +308,6 @@ class LwdEdgeProbeManager:
                     media_items=media_items,
                     model=self._model_name(),
                 )
-                chain = None if placement_only else list(manifest.full_block_hashes)
                 return target, result, chain, block_size, None
             except Exception as exc:  # noqa: BLE001
                 return target, None, None, block_size, exc
@@ -360,15 +376,26 @@ class LwdEdgeProbeManager:
         client = self._client(connection_id, block_size)
         inflight.connection_id = connection_id
         inflight.candidate = candidate
+        placement_only = not self._uses_prefix_hit(request)
 
         async def job() -> str | None:
             try:
                 session = await runtime.ensure_session()
-                manifest = client.build_manifest(
-                    request.request_id,
-                    list(request.prompt_token_ids),
-                    media_items=inflight.media_items,
-                )
+                if placement_only:
+                    manifest = LwdPrefixManifest(
+                        request_id=request.request_id,
+                        prompt_tokens=len(request.prompt_token_ids),
+                        block_size=block_size,
+                        full_block_hashes=(),
+                        tail_hash=None,
+                        placement_only=True,
+                    )
+                else:
+                    manifest = client.build_manifest(
+                        request.request_id,
+                        list(request.prompt_token_ids),
+                        media_items=inflight.media_items,
+                    )
                 drain_task = await client.activate(
                     session,
                     request.request_id,

@@ -40,6 +40,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
     HEADER_HIT_BLOCKS,
     HEADER_HIT_TOKENS,
     HEADER_INSTANCE_ID,
+    HEADER_PLACEMENT_ONLY,
     HEADER_PROTOCOL,
     HEADER_REQUEST_ID,
     PROTOCOL_VERSION,
@@ -274,6 +275,63 @@ def test_probe_query_with_prefix_caching_reports_cloud_hit() -> None:
     result = adapter.peek(_manifest(block_size=16))
 
     assert (result.block_size, result.hit_tokens, result.cloud_id) == (16, 32, 1)
+
+
+def test_placement_only_manifest_round_trips_empty_hashes() -> None:
+    """placement_only manifests carry no block hashes and are marked on the
+    wire so the cloud skips the prefix-cache lookup."""
+    manifest = LwdPrefixManifest(
+        request_id="r",
+        prompt_tokens=64,
+        block_size=16,
+        full_block_hashes=(),
+        tail_hash=None,
+        placement_only=True,
+    )
+
+    headers = manifest.to_headers()
+    assert headers[HEADER_PLACEMENT_ONLY] == "1"
+    assert manifest.to_messages() == []
+
+    parsed = LwdPrefixManifest.from_openai_request(
+        headers, {"messages": manifest.to_messages()}
+    )
+    assert parsed.placement_only
+    assert parsed.full_block_hashes == ()
+    assert (parsed.request_id, parsed.prompt_tokens, parsed.block_size) == (
+        "r",
+        64,
+        16,
+    )
+
+
+def test_probe_query_placement_only_manifest_answers_zero_hit() -> None:
+    """An edge-side placement_only manifest (cloud prefix caching ON) still
+    answers zero hit without enforcing the hash block-size contract or
+    touching the coordinator."""
+    manager = _manager()
+    adapter = LwdProbeQueryAdapter(
+        manager,
+        hash_block_size=128,
+        alignment_tokens=0,
+        instance_id="cloud-0",
+        cloud_id=0,
+        prefix_caching=True,
+    )
+    manifest = LwdPrefixManifest(
+        request_id="r",
+        prompt_tokens=64,
+        block_size=16,
+        full_block_hashes=(),
+        tail_hash=None,
+        placement_only=True,
+    )
+
+    result = adapter.peek(manifest)
+
+    assert (result.block_size, result.hit_blocks, result.hit_tokens) == (16, 0, 0)
+    assert result.cloud_id == 0
+    manager.coordinator.find_longest_cache_hit.assert_not_called()
 
 
 def test_init_alignment_follows_coordinator_hit_alignment(
