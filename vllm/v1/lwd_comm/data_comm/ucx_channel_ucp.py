@@ -1777,6 +1777,11 @@ class LwdUcxListener:
         )
         _sock.c_bind(self._fd, host, self.port)
         _sock.c_listen(self._fd, 16)
+        lwd_logger.info(
+            "[LWD] data-plane listener bound addr=%s port=%d reason=dp-startup",
+            self._host,
+            self.port,
+        )
 
     def set_traffic_class(self, traffic_class: int | None) -> None:
         """Mark the handshake listener's TOS (accepted connections inherit

@@ -148,6 +148,59 @@ def test_scan_uses_bounded_targets_and_keeps_same_ip_clouds_separate() -> None:
     }
 
 
+def test_scan_treats_one_bad_target_as_probe_failure() -> None:
+    raw = local_payload("edge")
+    raw["discovery"] = {
+        "cloud_cidrs": ["10.30.0.23/32", "10.30.0.24/32"],
+        "coord_ports": [18000],
+    }
+    topology = LwdTopology.from_dict(raw)
+    assert topology.discovery is not None
+
+    def get_json(addr: str, port: int, path: str, timeout: float) -> dict[str, Any]:
+        if addr == "10.30.0.24":
+            raise ValueError("endpoint mismatch coord=10.30.0.23:18000")
+        cloud = descriptor()
+        if path == "/v1/lwd/discovery":
+            return cloud.discovery_dict()
+        return cloud.to_dict()
+
+    scanner = membership.LwdCloudScanner(topology.discovery, get_json)
+    found = scanner.scan_once()
+
+    assert [cloud.cloud_name for cloud in found] == ["cloud-a"]
+
+
+def test_discovery_http_ignores_environment_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    try:
+        payload = membership.lwd_get_json("127.0.0.1", server.server_port, "/", 2.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert payload == {"ok": True}
+
+
 def test_scan_rejects_conflicting_incarnations_of_one_cloud_name() -> None:
     raw = local_payload("edge")
     raw["discovery"] = {

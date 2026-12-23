@@ -37,6 +37,7 @@ Block sizing comes from the topology (``deployment.data_plane_host``):
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -350,6 +351,7 @@ def _ensure_cloud_listener(
     already in use" and overwrite the registry entry. The registry is
     backend-keyed: uct and ucp listeners never share a port.
     """
+    addr = _require_listener_addr(addr, conn)
     key = (
         backend,
         conn.connection_id.cloud_id,
@@ -357,9 +359,39 @@ def _ensure_cloud_listener(
     )
     listener = _UCX_LISTENERS.get(key)
     if listener is None:
+        lwd_logger.info(
+            "[LWD] cloud data-plane listener binding addr=%s port=%d "
+            "cloud=%s dp_idx=%d backend=%s",
+            addr,
+            port,
+            conn.connection_id.cloud_id,
+            conn.connection_id.dp_idx,
+            backend,
+        )
         listener = _ucx_backend.listener_class(backend)(addr, port)
         _UCX_LISTENERS[key] = listener
     return listener
+
+
+def _require_listener_addr(addr: str, conn: LwdDPConnection) -> str:
+    """The cloud data-plane listener must bind the DP's concrete unicast
+    addr. Wildcard binds would silently accept every NIC instead of the
+    configured DP address, and an empty addr is always a config bug."""
+    try:
+        address = ipaddress.ip_address(addr)
+    except ValueError as exc:
+        raise ValueError(
+            "[LWD] cloud data-plane listener requires a concrete DP addr "
+            f"(cloud={conn.connection_id.cloud_id}, "
+            f"dp_idx={conn.connection_id.dp_idx}), got {addr!r}"
+        ) from exc
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError(
+            "[LWD] cloud data-plane listener requires a concrete unicast DP "
+            f"addr (cloud={conn.connection_id.cloud_id}, "
+            f"dp_idx={conn.connection_id.dp_idx}), got {addr!r}"
+        )
+    return addr
 
 
 def _register_peer_restart(

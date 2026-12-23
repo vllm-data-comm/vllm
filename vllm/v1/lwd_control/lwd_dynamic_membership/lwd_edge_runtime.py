@@ -340,5 +340,14 @@ def lwd_start_edge_discovery(
         command_timeout_s,
         driver._release_timeout_s,
     )
+    logging.getLogger(__name__).info(
+        "[LWD] cloud discovery started name=%s cidrs=%s coord_ports=%s "
+        "source_addr=%s scan_interval=%.1fs",
+        name,
+        list(discovery.cloud_cidrs),
+        list(discovery.coord_ports),
+        source_addr or "unbound",
+        discovery.scan_interval_s,
+    )
     service.start()
     return connector, service

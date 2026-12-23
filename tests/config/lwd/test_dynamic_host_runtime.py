@@ -9,6 +9,7 @@ import ast
 import dataclasses
 import enum
 import hashlib
+import ipaddress
 import sys
 import types
 from pathlib import Path
@@ -48,6 +49,7 @@ class _IoConfig:
     transport_backend: str = "uct"
     traffic_class: int | None = None
     sl: int | None = None
+    dp_addr: str = ""
     submit_wait_ready_s: float = 5.0
 
 
@@ -120,6 +122,7 @@ def _load_host_channels() -> types.SimpleNamespace:
             "SimpleNamespace": types.SimpleNamespace,
             "dataclass": dataclasses.dataclass,
             "hashlib": hashlib,
+            "ipaddress": ipaddress,
             "torch": types.SimpleNamespace(Stream=lambda **kwargs: object()),
             "LwdConnectionId": LwdConnectionId,
             "LwdDP": LwdDP,
@@ -136,6 +139,8 @@ def _load_host_channels() -> types.SimpleNamespace:
             "get_current_vllm_config": lambda: None,
             "get_tensor_model_parallel_rank": lambda: 0,
             "logger": _Logger(),
+            "lwd_logger": _Logger(),
+            "lwd_file_logger": _Logger(),
             "hash_layer_count": lambda config: 0,
             "register_data_plane_add_hook": lambda hook: None,
             "ucx_block_policy": types.SimpleNamespace(
@@ -232,6 +237,20 @@ def _dynamic_vllm_config(role: str) -> types.SimpleNamespace:
         ),
         scheduler_config=types.SimpleNamespace(max_num_batched_tokens=64),
     )
+
+
+def test_cloud_data_listener_requires_concrete_unicast_addr(
+    host: types.SimpleNamespace,
+) -> None:
+    connection = LwdDPConnection(
+        LwdConnectionId("edge-a", "cloud-a", 0),
+        LwdDP(dp_idx=0, addr="10.10.0.31"),
+        LwdDP(dp_idx=0, addr="10.30.0.23", data_port=18200),
+    )
+    assert host._require_listener_addr("10.30.0.23", connection) == "10.30.0.23"
+    for bad in ("0.0.0.0", "::", "", "239.1.1.1"):
+        with pytest.raises(ValueError, match="concrete"):
+            host._require_listener_addr(bad, connection)
 
 
 def test_dynamic_cloud_without_edges_binds_its_local_shared_listener(
@@ -458,6 +477,7 @@ def test_connection_reset_recovers_sequence_and_failure_state() -> None:
     scope: dict[str, Any] = {
         "threading": __import__("threading"),
         "logger": _Logger(),
+        "lwd_logger": _Logger(),
         "lwd_observability": types.SimpleNamespace(count=lambda *args: None),
     }
     exec(compile(module, str(source), "exec"), scope)

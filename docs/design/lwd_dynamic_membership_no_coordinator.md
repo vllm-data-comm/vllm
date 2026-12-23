@@ -472,6 +472,8 @@ flowchart LR
 - 相同 `cloud_name` 就是同一个服务；相同名称、boot、描述的响应去重，同名但状态冲突时拒绝并告警。
 - 跨机云的非 DP0 机器不响应动态发现，因此不会被当成额外云服务。
 - 探测使用有界并发和超时；已 READY 云使用已有心跳。整轮扫描失败才指数退避，空槽位和未 READY 云按 `scan_interval_s` 重试。
+- 每个候选目标独立判定：连接失败、超时、非 JSON、错误描述字段、`coord_addr/coord_port` 与探测目标不一致都只记为本次目标的探测失败，不中止整轮扫描（例如网段内无关服务或跨机 DP 的非 DP0 端口）；只有跨目标出现同名云的冲突描述才按冲突拒绝。
+- 发现/PREPARE HTTP 强制直连，忽略环境变量里的 `http_proxy/https_proxy`；边侧 HTTP 源地址取本实例 `dp[].addr`（单 DP 时），`coordination.source_ip` 只作用于网关协调 HTTP，不参与成员发现。启动时打印 `[LWD] cloud discovery started`（CIDR、端口、源地址、扫描周期），扫描汇总在目标/结果变化时打印 `[LWD] cloud discovery scan targets=... found=... failed=... sample_errors=...`。
 - 新云必须落在边通用发现模板已覆盖的云端 CIDR 和固定协调槽位内；超出网段需要管理员扩展通用发现与防火墙策略，而不是修改既有成员专属拓扑。
 - 边只发起出站 HTTP/ZMQ/UCX 连接，不监听 LWD 入站端口；云只接受这些连接，不因发现而连接其他云。
 
@@ -636,7 +638,7 @@ sequenceDiagram
 | `addr` | 每个 DP 必需 | 本实例 DP 的单播 IP；云用它提供 ctrl/data 地址。进程按 DP rank 选配置，不靠遍历 IP 猜身份 |
 | `worker_count` | 可选，默认1 | 该 DP 的 TP/worker 数，必须与原生启动参数一致；只用于本侧执行和 peer-state，不放入边侧 CloudDescriptor |
 | `ctrl_port` | 云每个 DP 必需；边省略 | 云 ZMQ ROUTER 控制面监听端口，多条边共享；边从 GET 描述获取云端值 |
-| `data_port` | 云每个 DP 必需；边省略 | 云共享 UCX listener 端口，UP/DOWN复用；边只主动 connect，不监听 |
+| `data_port` | 云每个 DP 必需；边省略 | 云共享 UCX listener 端口，UP/DOWN复用；边只主动 connect，不监听。listener 必须绑定该 DP 的具体单播 `addr`（不绑定 `0.0.0.0`，拒绝空地址/通配/组播），启动打印 `[LWD] data-plane listener bound addr=... port=... reason=dp-startup` |
 | `coord_port` | 云每个 DP 必需；边省略 | 该 DP 的网关业务 HTTP 端口；DP0另外提供动态路由，其他 DP 不提供。边描述不包含各 DP 的该字段 |
 | `coord_url` | 云侧可选 | 本 DP 对外提供网关业务的 HTTP 地址；省略时由 `addr/coord_port` 推导，显式值用于 DNS、NAT或外部端口映射。由网关自身已有配置/发现机制维护，不返回给边，也不由云注册 |
 

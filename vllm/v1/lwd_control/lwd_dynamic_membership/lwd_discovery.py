@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import functools
 import http.client
 import json
 import logging
@@ -16,7 +17,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from .lwd_protocol import (
     LwdCloudDescriptor,
@@ -43,6 +44,7 @@ class LwdCloudScanner:
     def __init__(self, discovery: LwdDiscovery, get_json: LwdJsonGetter) -> None:
         self._discovery = discovery
         self._get_json = get_json
+        self._last_summary: tuple[Any, ...] | None = None
 
     @property
     def connect_concurrency(self) -> int:
@@ -54,10 +56,13 @@ class LwdCloudScanner:
             max_workers=min(self._discovery.connect_concurrency, len(targets)),
             thread_name_prefix="lwd-cloud-discovery",
         ) as executor:
-            found = tuple(executor.map(self._describe, targets))
+            results = tuple(executor.map(self._describe, targets))
         by_name: dict[str, LwdCloudDescriptor] = {}
-        for descriptor in found:
+        failures: list[str] = []
+        for target, (descriptor, error) in zip(targets, results, strict=True):
             if descriptor is None:
+                addr, port = target
+                failures.append(f"{addr}:{port} {error}")
                 continue
             existing = by_name.get(descriptor.cloud_name)
             if existing is not None and existing != descriptor:
@@ -65,7 +70,33 @@ class LwdCloudScanner:
                     f"cloud name/boot conflict: {descriptor.cloud_name}"
                 )
             by_name[descriptor.cloud_name] = descriptor
+        clouds = tuple(
+            f"{name}@{descriptor.coord_addr}:{descriptor.coord_port}"
+            for name, descriptor in sorted(by_name.items())
+        )
+        self._log_summary(len(targets), len(failures), clouds, tuple(failures[:3]))
         return tuple(by_name[name] for name in sorted(by_name))
+
+    def _log_summary(
+        self,
+        target_count: int,
+        failure_count: int,
+        clouds: tuple[str, ...],
+        sample_errors: tuple[str, ...],
+    ) -> None:
+        signature = (target_count, failure_count, clouds, sample_errors)
+        if signature == self._last_summary:
+            return
+        self._last_summary = signature
+        logging.getLogger(__name__).info(
+            "[LWD] cloud discovery scan targets=%d found=%d failed=%d "
+            "clouds=%s sample_errors=%s",
+            target_count,
+            len(clouds),
+            failure_count,
+            list(clouds),
+            list(sample_errors),
+        )
 
     def _targets(self) -> tuple[tuple[str, int], ...]:
         targets: list[tuple[str, int]] = []
@@ -83,23 +114,27 @@ class LwdCloudScanner:
                         targets.append(target)
         return tuple(targets)
 
-    def _describe(self, target: tuple[str, int]) -> LwdCloudDescriptor | None:
+    def _describe(
+        self, target: tuple[str, int]
+    ) -> tuple[LwdCloudDescriptor | None, str | None]:
         addr, port = target
         timeout = self._discovery.connect_timeout
         try:
             raw = self._get_json(addr, port, "/v1/lwd/discovery", timeout)
             if set(raw) != set(LwdCloudDescriptor.discovery_fields):
-                raise ValueError("[LWD] invalid cloud discovery response")
+                raise ValueError("invalid discovery response")
             if raw["coord_addr"] != addr or raw["coord_port"] != port:
-                raise ValueError("[LWD] cloud discovery endpoint mismatch")
+                raise ValueError(
+                    f"endpoint mismatch coord={raw['coord_addr']}:{raw['coord_port']}"
+                )
             described = self._get_json(addr, port, "/v1/lwd/descriptor", timeout)
-        except (OSError, TimeoutError):
-            return None
-        descriptor = LwdCloudDescriptor.from_dict(described)
-        for field in LwdCloudDescriptor.discovery_fields:
-            if raw[field] != getattr(descriptor, field):
-                raise ValueError("[LWD] discovery and descriptor responses conflict")
-        return descriptor
+            descriptor = LwdCloudDescriptor.from_dict(described)
+            for field in LwdCloudDescriptor.discovery_fields:
+                if raw[field] != getattr(descriptor, field):
+                    raise ValueError("discovery and descriptor responses conflict")
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+        return descriptor, None
 
 
 class _SourceAddressHTTPHandler(urllib.request.HTTPHandler):
@@ -121,9 +156,15 @@ class _SourceAddressHTTPHandler(urllib.request.HTTPHandler):
         return self.do_open(connect, req)
 
 
-def _source_bound_open(source_address: str) -> Callable[..., Any]:
-    """``urlopen`` drop-in whose HTTP connections bind ``source_address``."""
-    return urllib.request.build_opener(_SourceAddressHTTPHandler(source_address)).open
+@functools.lru_cache(maxsize=16)
+def _direct_open(source_address: str | None) -> Callable[..., Any]:
+    """``urlopen`` drop-in that ignores proxy env vars and optionally binds
+    ``source_address``. The cloud discovery/PREPARE HTTP is LAN control
+    traffic: an http_proxy in the environment must never hijack it."""
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+    if source_address is not None:
+        handlers.append(_SourceAddressHTTPHandler(source_address))
+    return urllib.request.build_opener(*handlers).open
 
 
 def lwd_get_json(
@@ -135,8 +176,9 @@ def lwd_get_json(
     source_addr: str | None = None,
 ) -> Mapping[str, Any]:
     host = f"[{addr}]" if ":" in addr else addr
-    open_url = urlopen if source_addr is None else _source_bound_open(source_addr)
-    with open_url(f"http://{host}:{port}{path}", timeout=timeout) as response:
+    with _direct_open(source_addr)(
+        f"http://{host}:{port}{path}", timeout=timeout
+    ) as response:
         payload = json.load(response)
     if not isinstance(payload, dict):
         raise ValueError("[LWD] membership response must be a JSON object")
@@ -159,8 +201,7 @@ def lwd_post_json(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    open_url = urlopen if source_addr is None else _source_bound_open(source_addr)
-    with open_url(request, timeout=timeout) as response:
+    with _direct_open(source_addr)(request, timeout=timeout) as response:
         result = json.load(response)
     if not isinstance(result, dict):
         raise ValueError("[LWD] membership response must be a JSON object")
