@@ -431,9 +431,12 @@ sequenceDiagram
     end
 ```
 
-边侧只负责路由并通告请求，不读取或维护云侧 wave 状态。目标云 DP 的原生
-`DPEngineCoreProc.add_request()` 在暂停状态下启动本地 wave 并上报 `start_wave`；
-Coordinator 再唤醒其他 DP。非 MoE 独立引擎没有跨 DP wave，继续使用本地唤醒路径。
+边侧只负责路由并通告请求，不读取或维护云侧 wave 状态。原生 ADD 会为过期的
+`request_wave` 启动当前 wave，但 LWD 的 ADD 固定携带 0，冷启动时与 `current_wave=0`
+相等，且没有云侧前端代发唤醒。目标云 DP 在 ADD 成功后若仍空闲且允许调度，就启动
+本地 wave 并向 Coordinator 上报 `start_wave(current_wave)`，由它唤醒其他 DP。
+这必须发生在第一个 step 之前，因为首轮计算或 dummy batch 就可能需要其他 DP 参与。
+原生 ADD 已启动 wave 时不重复通知。非 MoE 独立引擎继续使用本地唤醒路径。
 
 ## 部署
 

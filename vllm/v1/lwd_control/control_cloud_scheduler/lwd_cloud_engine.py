@@ -33,7 +33,8 @@ from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_pee
 from vllm.lwd_logger import lwd_file_logger, lwd_logger
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
 from vllm.v1.core.kv_cache_utils import BlockHash
-from vllm.v1.engine import EngineCoreRequestType
+from vllm.v1.core.sched.interface import PauseState
+from vllm.v1.engine import EngineCoreOutputs, EngineCoreRequestType
 from vllm.v1.engine.core import DPEngineCoreProc, EngineCoreProc, EngineShutdownState
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_ledger import (
     LwdCloudLedger,
@@ -612,7 +613,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             # requests before ADD.
             raise RuntimeError(f"[LWD] ADD without a request route: {request_id}")
         if not self._lwd_prefix_enabled:
-            super().add_request(request, request_wave)
+            self._lwd_admit_request(request, request_wave)
             self._lwd_publish_usage_start(request)
             return
         if not nonce:
@@ -649,7 +650,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             return
         hit_tokens = lwd_truncate_to_edge_start(self.scheduler, request, hit_tokens)
         try:
-            super().add_request(request, request_wave)
+            self._lwd_admit_request(request, request_wave)
         except Exception:
             reservations.release(request_id)
             self._lwd_send_prefix_ready(
@@ -660,6 +661,30 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         self._lwd_ledger.prefix_hits[request_id] = hit_tokens
         lwd_refill_edge_shortfall(self.scheduler, request, hit_tokens)
         self._lwd_send_prefix_ready(request_id, hit_tokens, nonce)
+
+    def _lwd_admit_request(self, request: Request, request_wave: int) -> None:
+        super().add_request(request, request_wave)
+        # Native ADD wakes peers for stale waves, but LWD has no frontend to
+        # start a matching wave (notably wave 0). The first step can already
+        # block on a collective, so notify the coordinator before stepping.
+        if (
+            isinstance(self, DPEngineCoreProc)
+            and self.has_coordinator
+            and not self.engines_running
+            and self.scheduler.pause_state == PauseState.UNPAUSED
+            and not self.pending_pause
+            and not self.ignore_start_dp_wave
+            and self.is_running()
+        ):
+            self.engines_running = True
+            self.output_queue.put_nowait(
+                (-1, EngineCoreOutputs(start_wave=self.current_wave))
+            )
+            lwd_logger.info(
+                "[LWD][cloud] start_wave=%d after admission req=%s",
+                self.current_wave,
+                request.request_id,
+            )
 
     def _lwd_register_recv_hint(self) -> None:
         """[LWD][pre-recv] Early receive: the hint delivery channel =
@@ -1071,11 +1096,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             notify.num_prompt_tokens,
             notify.prefix_nonce,
         )
-        # A coordinated MoE DP engine must let the native ADD path observe the
-        # paused state and emit start_wave. Waking only this rank here suppresses
-        # that notification and can leave its peers asleep for the next collective.
-        native_dp_wake = isinstance(self, DPEngineCoreProc) and self.has_coordinator
-        if not self.engines_running and not native_dp_wake:
+        # Coordinated DPs wake peers only after successful ADD on the engine thread.
+        coordinated = isinstance(self, DPEngineCoreProc) and self.has_coordinator
+        if not self.engines_running and not coordinated:
             self.engines_running = True
             lwd_logger.info(
                 "[LWD][cloud] first request wakes a paused wave (local fallback)"
