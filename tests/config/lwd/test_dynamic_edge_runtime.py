@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from lwd_config_under_test import LwdConfig, LwdConnectionId, LwdTopology
+from lwd_config_under_test import LwdConfig, LwdConnectionId, LwdDP, LwdTopology
 from lwd_dynamic_membership_under_test import lwd_edge_runtime
 from test_dynamic_membership import descriptor, local_payload, prepare
 
@@ -89,6 +89,23 @@ def _command() -> Any:
     return lwd_edge_runtime.LwdEdgeCommand(
         "connect", desc, prepare(desc), desc.connection_keys("edge-a")[0]
     )
+
+
+def test_connection_carries_descriptor_coord_url_for_dp0_only() -> None:
+    desc = descriptor(coord_url="http://76.76.7.159:18000")
+    request = prepare(desc)
+    keys = desc.connection_keys("edge-a")
+    dp0_cmd = lwd_edge_runtime.LwdEdgeCommand("connect", desc, request, keys[0])
+    dp0_cmd.edge = LwdDP(dp_idx=0, addr="10.10.0.31")
+    dp1_cmd = lwd_edge_runtime.LwdEdgeCommand("connect", desc, request, keys[1])
+    dp1_cmd.edge = dp0_cmd.edge
+    dp0 = lwd_edge_runtime._lwd_make_connection(dp0_cmd)
+    dp1 = lwd_edge_runtime._lwd_make_connection(dp1_cmd)
+
+    assert dp0.cloud.coord_port == 18000
+    assert dp0.cloud.coord_url == "http://76.76.7.159:18000"
+    assert dp1.cloud.coord_port is None
+    assert dp1.cloud.coord_url is None
 
 
 def test_engine_adapter_requires_exactly_one_endpoint_worker() -> None:

@@ -130,6 +130,7 @@ class LwdCloudDescriptor:
     coord_port: int
     capability_digest: str
     dp: tuple[LwdDPEndpoint, ...]
+    coord_url: str | None = None
 
     discovery_fields: ClassVar[tuple[str, ...]] = (
         "protocol_version",
@@ -144,6 +145,7 @@ class LwdCloudDescriptor:
         *discovery_fields,
         "capability_digest",
         "dp",
+        "coord_url",
     )
 
     def __post_init__(self) -> None:
@@ -152,6 +154,8 @@ class LwdCloudDescriptor:
         _name(self.cloud_name, "cloud_name")
         for field in ("boot_id", "config_revision", "coord_addr", "capability_digest"):
             _string(getattr(self, field), field)
+        if self.coord_url is not None:
+            _string(self.coord_url, "coord_url")
         _port(self.coord_port)
         if not self.dp:
             raise ValueError("[LWD] dp must contain at least 1 endpoint")

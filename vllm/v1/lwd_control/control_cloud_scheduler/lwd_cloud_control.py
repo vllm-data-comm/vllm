@@ -784,6 +784,46 @@ class LwdCloudControlHandle:
         yield self.event_queue
 
 
+def _format_coord_url(host: str, port: int) -> str:
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{port}"
+
+
+def _concrete_coord_host(listen_host: str | None) -> str | None:
+    if not listen_host:
+        return None
+    host = listen_host.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host:
+        return None
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.is_unspecified or address.is_multicast:
+        return None
+    return str(address)
+
+
+def _advertised_coord_url(lwd_config: Any) -> str | None:
+    topology = lwd_config.topology
+    if not topology.dp:
+        return None
+    dp0 = topology.dp[0]
+    if dp0.coord_port is None:
+        return None
+    derived = _format_coord_url(dp0.addr, dp0.coord_port)
+    if dp0.coord_url is not None and dp0.coord_url != derived:
+        return dp0.coord_url
+    coordination = getattr(lwd_config, "coordination", None)
+    host = _concrete_coord_host(getattr(coordination, "listen_host", None))
+    if host is not None:
+        return _format_coord_url(host, dp0.coord_port)
+    return dp0.coord_url or derived
+
+
 def _dynamic_cloud(vllm_config: Any) -> tuple[Any | None, Any | None]:
     lwd_config = vllm_config.lwd_config
     parallel_config = vllm_config.parallel_config
@@ -812,6 +852,7 @@ def _dynamic_cloud(vllm_config: Any) -> tuple[Any | None, Any | None]:
             LwdDPEndpoint(dp.dp_idx, dp.addr, dp.ctrl_port, dp.data_port)
             for dp in topology.dp
         ),
+        coord_url=_advertised_coord_url(lwd_config),
     )
     cloud = LwdLocalCloud(descriptor)
     startup = (

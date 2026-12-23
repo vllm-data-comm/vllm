@@ -211,7 +211,7 @@ def test_dynamic_config_rejects_invalid_role_and_transport(
         LwdTopology.from_dict(raw)
 
 
-def descriptor(cloud_name: str = "cloud-a") -> Any:
+def descriptor(cloud_name: str = "cloud-a", *, coord_url: str | None = None) -> Any:
     return membership.LwdCloudDescriptor(
         protocol_version=1,
         cloud_name=cloud_name,
@@ -224,6 +224,7 @@ def descriptor(cloud_name: str = "cloud-a") -> Any:
             membership.LwdDPEndpoint(0, "10.30.0.23", 18100, 18200),
             membership.LwdDPEndpoint(1, "10.30.0.24", 18100, 18200),
         ),
+        coord_url=coord_url,
     )
 
 
@@ -243,6 +244,17 @@ def test_descriptor_revision_and_named_connections_cover_all_dps() -> None:
         membership.LwdCloudDescriptor.from_dict(
             first.to_dict() | {"dp": [first.dp[1].to_dict()]}
         )
+
+
+def test_descriptor_revision_covers_coord_url_without_changing_discovery() -> None:
+    direct = descriptor(coord_url="http://76.76.7.159:18000")
+    fallback = descriptor()
+
+    assert direct.coord_url == "http://76.76.7.159:18000"
+    assert direct.discovery_dict() == fallback.discovery_dict()
+    assert direct.descriptor_revision != fallback.descriptor_revision
+    round_trip = membership.LwdCloudDescriptor.from_dict(direct.to_dict())
+    assert round_trip.coord_url == direct.coord_url
 
 
 def prepare(desc: Any, **changes: Any) -> Any:

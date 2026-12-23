@@ -19,10 +19,12 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from vllm.config.lwd import LwdConfig, LwdTopology
 from vllm.config.lwd.topology import LwdDP
 from vllm.v1.lwd_control.control_cloud_scheduler.lwd_cloud_control import (
     LwdCloudControlBridge,
     LwdCloudControlProcessor,
+    _advertised_coord_url,
     _bind_control_sockets,
     create_lwd_cloud_control_app,
     start_lwd_cloud_control_server,
@@ -572,6 +574,53 @@ def _unused_tcp_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("0.0.0.0", 0))
         return int(sock.getsockname()[1])
+
+
+def _dynamic_cloud_config(listen_host: str, coord_url: str | None = None) -> LwdConfig:
+    dp: dict[str, Any] = {
+        "dp_idx": 0,
+        "addr": "159.17.1.2",
+        "coord_port": 9133,
+        "ctrl_port": 5550,
+        "data_port": 5560,
+    }
+    if coord_url is not None:
+        dp["coord_url"] = coord_url
+    topology = LwdTopology.from_dict(
+        {
+            "deployment": {
+                "scene": "lwd_cluster",
+                "dynamic_membership": True,
+                "data_plane_comm": "host",
+            },
+            "feature_ctrl": {},
+            "name": "cloud-159",
+            "coordination": {"enabled": True, "listen_host": listen_host},
+            "dp": [dp],
+        }
+    )
+    return LwdConfig.from_topology("cloud.yaml", "cloud", 0, topology)
+
+
+@pytest.mark.parametrize(
+    ("listen_host", "coord_url", "expected"),
+    [
+        ("76.76.7.159", None, "http://76.76.7.159:9133"),
+        ("0.0.0.0", None, "http://159.17.1.2:9133"),
+        ("::", None, "http://159.17.1.2:9133"),
+        (
+            "76.76.7.159",
+            "http://nat.example.com:19000",
+            "http://nat.example.com:19000",
+        ),
+    ],
+)
+def test_dynamic_descriptor_advertises_concrete_listen_host(
+    listen_host: str, coord_url: str | None, expected: str
+) -> None:
+    config = _dynamic_cloud_config(listen_host, coord_url)
+
+    assert _advertised_coord_url(config) == expected
 
 
 def test_bind_control_sockets_listens_on_listen_host_and_dp_addr() -> None:

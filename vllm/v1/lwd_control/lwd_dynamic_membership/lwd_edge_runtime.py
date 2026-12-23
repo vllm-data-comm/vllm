@@ -52,6 +52,7 @@ def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
         ctrl_port=endpoint.ctrl_port,
         data_port=endpoint.data_port,
         coord_port=command.descriptor.coord_port if key.dp_idx == 0 else None,
+        coord_url=command.descriptor.coord_url if key.dp_idx == 0 else None,
     )
     return LwdDPConnection(
         LwdConnectionId(key.edge_name, key.cloud_name, key.dp_idx), command.edge, cloud
