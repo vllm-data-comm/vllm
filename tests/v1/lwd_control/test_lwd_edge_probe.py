@@ -4,6 +4,7 @@
 import asyncio
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,7 +28,11 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_gateway_client import (
 from vllm.v1.lwd_control.control_edge_scheduler.lwd_probe_runtime import (
     LwdProbeRuntime,
 )
-from vllm.v1.lwd_control.lwd_comm.lwd_prefix import LwdPrefixManifest, LwdProbeResult
+from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    FALLBACK_TENANT_KEY,
+    LwdPrefixManifest,
+    LwdProbeResult,
+)
 
 
 def _connection(edge_id: int, cloud_id: int, dp_idx: int) -> SimpleNamespace:
@@ -581,3 +586,45 @@ def test_media_items_cover_image_and_video() -> None:
 
     assert [item.modality for item in items] == ["image", "video"]
     assert [item.offset for item in items] == [0, 4]
+
+
+def _key_manager(tenant_key_file: str | None) -> LwdEdgeProbeManager:
+    """A probe manager whose only observable state is the tenant key path.
+
+    ``object.__new__`` bypasses ``__init__`` so the test does not depend on
+    the connection/health assembly that the rest of this module exercises.
+    """
+    manager = object.__new__(LwdEdgeProbeManager)
+    manager._tenant_key = None
+    manager._vllm_config = SimpleNamespace(
+        lwd_config=SimpleNamespace(
+            coordination=SimpleNamespace(tenant_key_file=tenant_key_file)
+        )
+    )
+    return manager
+
+
+def test_key_returns_fallback_when_unset() -> None:
+    manager = _key_manager(None)
+    assert manager._key() == FALLBACK_TENANT_KEY
+    assert len(manager._key()) >= 16
+
+
+def test_key_returns_fallback_when_file_missing(tmp_path: Path) -> None:
+    manager = _key_manager(str(tmp_path / "does-not-exist"))
+    assert manager._key() == FALLBACK_TENANT_KEY
+
+
+def test_key_reads_file_when_present(tmp_path: Path) -> None:
+    key = tmp_path / "tenant.key"
+    key.write_bytes(b"x" * 32)
+    manager = _key_manager(str(key))
+    assert manager._key() == b"x" * 32
+
+
+def test_key_does_not_crash_after_failed_read(tmp_path: Path) -> None:
+    """A missing file falls back once; the cached fallback is returned again
+    without re-reading the (still absent) path."""
+    manager = _key_manager(str(tmp_path / "does-not-exist"))
+    assert manager._key() == FALLBACK_TENANT_KEY
+    assert manager._key() == FALLBACK_TENANT_KEY
