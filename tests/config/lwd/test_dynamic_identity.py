@@ -131,7 +131,7 @@ def _scheduler_request_identity(config: LwdConfig) -> int | str:
     return scheduler._lwd_edge_id_of(NS(client_index=7))
 
 
-@pytest.mark.parametrize("scene", ["lwd_cluster", "edge_share"])
+@pytest.mark.parametrize("scene", ["maas", "iaas"])
 def test_dynamic_edge_scheduler_uses_its_name_for_every_supported_scene(
     scene: str,
 ) -> None:

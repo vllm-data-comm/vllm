@@ -316,8 +316,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         # state apart from a stuck engine thread.
         if plan_mode:
             lwd_logger.info(
-                "[edge] static edge_share plan runtime active "
-                "(scene=edge_share data_plane_comm=host "
+                "[edge] static iaas plan runtime active "
+                "(scene=iaas data_plane_comm=host "
                 "data_plane_host.deployment=in_process); starts with zero "
                 "active pairs and the member runtime admits each cloud when ready"
             )
@@ -428,7 +428,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             # filters, and by instance identity, never by the startup
             # connection set.
             if (
-                scene == "lwd_cluster"
+                scene == "maas"
                 and connection.connection_id.edge_id != self.lwd_config.instance_id
             ):
                 lwd_logger.error(

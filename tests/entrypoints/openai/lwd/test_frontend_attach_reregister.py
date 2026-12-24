@@ -314,7 +314,7 @@ def _one_pair_edge_share_yaml(
     """A single-pair edge_share topology; device comm adds the rank
     allocations host comm does not use."""
     deployment: dict[str, Any] = {
-        "scene": "edge_share",
+        "scene": "iaas",
         "edges_num": 1,
         "clouds_num": 1,
     }
@@ -361,7 +361,7 @@ def test_one_frontend_primary_flags_the_multi_server_path_by_comm(
     registration server is the only thing that ever binds the
     api.rpc_port endpoint). Device comm keeps the plan count and the
     native single-server path."""
-    yaml_path = tmp_path / "edge_share.yaml"
+    yaml_path = tmp_path / "iaas.yaml"
     _one_pair_edge_share_yaml(
         yaml_path,
         host_comm=host_comm,
@@ -486,7 +486,7 @@ def _static_sparse_edge_share_yaml(path: Any, edge_ids: tuple[int, ...]) -> None
         yaml.safe_dump(
             {
                 "deployment": {
-                    "scene": "edge_share",
+                    "scene": "iaas",
                     "edges_num": len(edge_ids),
                     "clouds_num": len(edge_ids),
                     "data_plane_comm": "host",
@@ -507,7 +507,7 @@ def _static_sparse_edge_share_yaml(path: Any, edge_ids: tuple[int, ...]) -> None
 def test_static_sparse_plan_uses_capacity_and_planned_frontend_count(
     tmp_path: Any,
 ) -> None:
-    yaml_path = tmp_path / "static_edge_share.yaml"
+    yaml_path = tmp_path / "static_iaas.yaml"
     _static_sparse_edge_share_yaml(yaml_path, (0, 2, 5))
     args = argparse.Namespace(
         additional_config={
