@@ -238,7 +238,7 @@ def test_cloud_coordination_name_defaults_to_selected_cloud(
 ) -> None:
     supplied = {"enabled": True}
     original = supplied.copy()
-    topology = yaml.safe_load((lwd_yaml_dir / "s2_edge_share_1dp.yaml").read_text())
+    topology = yaml.safe_load((lwd_yaml_dir / "s2_iaas_1dp.yaml").read_text())
     topology["clouds"][cloud_id]["coordination"] = supplied
     path = tmp_path / "topology.yaml"
     path.write_text(yaml.safe_dump(topology, sort_keys=False))
@@ -291,7 +291,7 @@ def _resolve_two_cloud_edge(topology: dict, tmp_path: Path) -> LwdConfig:
 def test_two_cloud_edge_projects_dp_endpoints_with_coordination_defaults(
     lwd_yaml_dir: Path, tmp_path: Path
 ) -> None:
-    topology = coordinated_topology(lwd_yaml_dir, "s4_lwd_cluster_1dp.yaml")
+    topology = coordinated_topology(lwd_yaml_dir, "s4_maas_1dp.yaml")
     selected = _resolve_two_cloud_edge(topology, tmp_path)
     coordination = selected.coordination
     assert coordination is not None

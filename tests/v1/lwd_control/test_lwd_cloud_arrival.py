@@ -534,9 +534,7 @@ def test_abort_only_notices_use_sparse_connections_without_mixing_edges() -> Non
     assert scheduler._lwd_abort_pending == ["e40-r"]
 
 
-@pytest.mark.parametrize(
-    ("scene", "host"), [("edge_share", True), ("lwd_cluster", False)]
-)
+@pytest.mark.parametrize(("scene", "host"), [("iaas", True), ("maas", False)])
 def test_abort_notice_connection_is_unchanged_outside_host_cluster(
     scene: str, host: bool
 ) -> None:

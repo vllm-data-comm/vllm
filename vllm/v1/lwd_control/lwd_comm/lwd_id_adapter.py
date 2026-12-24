@@ -21,7 +21,7 @@ def lwd_instance_identity(lwd_config: Any, client_index: int) -> LwdEdgeId:
         name = lwd_config.instance.name
         assert name is not None
         return name
-    if lwd_config.topology.deployment.scene == "edge_share":
+    if lwd_config.topology.deployment.scene == "iaas":
         return client_index
     return lwd_config.instance_id
 

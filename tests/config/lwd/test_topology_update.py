@@ -28,7 +28,7 @@ def _payload(instances: int) -> dict[str, Any]:
     cloud ports so modifications are easy to spot in rejection reasons."""
     return {
         "deployment": {
-            "scene": "edge_share",
+            "scene": "iaas",
             "edges_num": instances,
             "clouds_num": instances,
             "data_plane_comm": "host",
@@ -98,7 +98,7 @@ def test_adding_two_pairs_at_once_is_accepted() -> None:
 
 def test_scene_change_is_rejected() -> None:
     new = _payload(1)
-    new["deployment"]["scene"] = "lwd_cluster"
+    new["deployment"]["scene"] = "maas"
     assert "scene changed" in _rejected(_payload(1), new)
 
 
@@ -235,7 +235,7 @@ def _shared_cloud_payload(edges: int) -> dict[str, Any]:
     required on every instance once more than one instance exists)."""
     return {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": 1,
             "data_plane_comm": "host",
