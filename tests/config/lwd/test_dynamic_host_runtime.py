@@ -168,7 +168,7 @@ def _dynamic_lwd_config(role: str) -> LwdConfig:
     topology = LwdTopology.from_dict(
         {
             "deployment": {
-                "scene": "lwd_cluster",
+                "scene": "maas",
                 "dynamic_membership": True,
                 "data_plane_comm": "host",
                 "data_plane_host": {

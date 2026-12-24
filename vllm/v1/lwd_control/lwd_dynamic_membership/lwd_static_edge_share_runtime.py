@@ -238,7 +238,7 @@ class LwdStaticEdgeSharePlanRuntime:
             self._create_link(link.edge, link.cloud)
         self._start_plan_watcher()
         lwd_logger.info(
-            "[LWD] static edge_share plan runtime started: edges=%s",
+            "[LWD] static iaas plan runtime started: edges=%s",
             [link.edge for link in self._topology.instance_links],
         )
 
@@ -271,8 +271,7 @@ class LwdStaticEdgeSharePlanRuntime:
     def _create_link(self, edge_id: int, cloud_id: int) -> None:
         if edge_id in self._links:
             raise RuntimeError(
-                f"[LWD] static edge_share link edge instance_id={edge_id} "
-                "already exists"
+                f"[LWD] static iaas link edge instance_id={edge_id} already exists"
             )
         edge = self._topology.instance("edge", edge_id)
         cloud = self._topology.instance("cloud", cloud_id)
@@ -374,30 +373,26 @@ class LwdStaticEdgeSharePlanRuntime:
         try:
             candidate = LwdTopology.from_file(self._engine.lwd_config.path)
         except ValueError as exc:
-            lwd_logger.error(
-                "[LWD] static edge_share plan rejected: invalid file: %s", exc
-            )
+            lwd_logger.error("[LWD] static iaas plan rejected: invalid file: %s", exc)
             return
         except OSError as exc:
             lwd_logger.error(
-                "[LWD] static edge_share plan rejected: unreadable file: %s", exc
+                "[LWD] static iaas plan rejected: unreadable file: %s", exc
             )
             return
         if candidate.digest == self._topology.digest:
-            lwd_logger.info("[LWD] static edge_share plan file changed with no effect")
+            lwd_logger.info("[LWD] static iaas plan file changed with no effect")
             return
         verdict = diff_static_edge_share_plan(self._topology, candidate)
         if isinstance(verdict, LwdTopologyUpdateRejected):
-            lwd_logger.error(
-                "[LWD] static edge_share plan rejected: %s", verdict.reason
-            )
+            lwd_logger.error("[LWD] static iaas plan rejected: %s", verdict.reason)
             return
         assert isinstance(verdict, LwdStaticEdgeSharePlanUpdate)
         try:
             self._apply_update(verdict, candidate)
         except Exception:
             lwd_logger.exception(
-                "[LWD] static edge_share plan update failed; keeping current plan"
+                "[LWD] static iaas plan update failed; keeping current plan"
             )
 
     def _link_alive(
@@ -427,7 +422,7 @@ class LwdStaticEdgeSharePlanRuntime:
         alive = [spec for spec in removed_specs if self._link_alive(*spec)]
         if alive:
             lwd_logger.error(
-                "[LWD] static edge_share plan rejected: removed pair still alive: %s",
+                "[LWD] static iaas plan rejected: removed pair still alive: %s",
                 alive,
             )
             return False
@@ -441,7 +436,7 @@ class LwdStaticEdgeSharePlanRuntime:
                 paused.append(link)
             if any(link.service.is_alive() for link in paused):
                 lwd_logger.error(
-                    "[LWD] static edge_share plan rejected: could not quiesce "
+                    "[LWD] static iaas plan rejected: could not quiesce "
                     "discovery for removed pairs"
                 )
                 for link in paused:
@@ -450,7 +445,7 @@ class LwdStaticEdgeSharePlanRuntime:
             alive = [spec for spec in removed_specs if self._link_alive(*spec)]
             if alive:
                 lwd_logger.error(
-                    "[LWD] static edge_share plan rejected: removed pair still "
+                    "[LWD] static iaas plan rejected: removed pair still "
                     "alive after pause: %s",
                     alive,
                 )
@@ -475,7 +470,7 @@ class LwdStaticEdgeSharePlanRuntime:
         for link in update.added_links:
             self._create_link(link.edge, link.cloud)
         lwd_logger.info(
-            "[LWD] static edge_share plan applied: +%s -%s",
+            "[LWD] static iaas plan applied: +%s -%s",
             [link.edge for link in update.added_links],
             [link.edge for link in update.removed_links],
         )
@@ -487,13 +482,9 @@ def lwd_start_static_edge_share_plan(
 ) -> tuple[LwdEdgeRuntimeConnector, LwdStaticEdgeSharePlanRuntime]:
     topology = engine.lwd_config.topology
     if not topology.is_static_edge_share_plan:
-        raise ValueError(
-            "[LWD] static edge_share plan runtime requires a static edge_share plan"
-        )
+        raise ValueError("[LWD] static iaas plan runtime requires a static iaas plan")
     if engine.lwd_config.instance_id != 0:
-        raise ValueError(
-            "[LWD] static edge_share shared engine must run edge 0 primary"
-        )
+        raise ValueError("[LWD] static iaas shared engine must run edge 0 primary")
     runtime = LwdStaticEdgeSharePlanRuntime(engine)
     runtime.start()
     return runtime.connector, runtime

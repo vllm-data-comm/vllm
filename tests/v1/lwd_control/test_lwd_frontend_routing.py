@@ -42,13 +42,13 @@ SCHED_PATH = (
 )
 
 # 1E1C edge_share: two one-to-one pairs (edge i -> cloud i).
-EDGE_SHARE = ("edge_share", 2, 2)
+EDGE_SHARE = ("iaas", 2, 2)
 # 2E1C lwd_cluster: two edges sharing one cloud, full mesh.
-SHARED_CLOUD = ("lwd_cluster", 2, 1)
+SHARED_CLOUD = ("maas", 2, 1)
 # 2E2C lwd_cluster: full mesh.
-LWD_CLUSTER = ("lwd_cluster", 2, 2)
+LWD_CLUSTER = ("maas", 2, 2)
 # 1E1C lwd_cluster: a single edge/cloud pair.
-SINGLE_PAIR = ("lwd_cluster", 1, 1)
+SINGLE_PAIR = ("maas", 1, 1)
 
 
 def _topology(
@@ -66,10 +66,10 @@ def _topology(
     tested; ``host_comm`` switches to the rank-less host layout.
     """
     scene, edges, clouds = shape
-    shared_edge = scene == "edge_share"
+    shared_edge = scene == "iaas"
     # Multi-connection topologies require enabled coordination (with an
     # advertised coord_port on every cloud DP); 1E1C keeps it optional.
-    coordinated = scene != "edge_share" and (edges > 1 or clouds > 1)
+    coordinated = scene != "iaas" and (edges > 1 or clouds > 1)
     edge_entries: list[dict[str, Any]] = [
         {
             "id": edge_id,
@@ -130,7 +130,7 @@ def _topology(
         }
         for cloud_id in range(clouds)
     ]
-    if scene == "edge_share":
+    if scene == "iaas":
         links = [{"edge": i, "cloud": i} for i in range(edges)]
     else:
         links = [{"edge": i, "cloud": j} for i in range(edges) for j in range(clouds)]
@@ -188,7 +188,7 @@ class TestAttachSceneValidation:
 
     def test_host_comm_rejects_attach_outside_edge_share(self) -> None:
         for shape in (SHARED_CLOUD, LWD_CLUSTER):
-            with pytest.raises(ValueError, match="only valid for scene=edge_share"):
+            with pytest.raises(ValueError, match="only valid for scene=iaas"):
                 _lwd(
                     shape,
                     "edge",
@@ -200,7 +200,7 @@ class TestAttachSceneValidation:
     def test_decoupled_scene_rejects_attach_on_device_comm(self) -> None:
         # A shared engine exists only in edge_share; other scenes reject the
         # api block on the device plane as well.
-        with pytest.raises(ValueError, match="only valid for scene=edge_share"):
+        with pytest.raises(ValueError, match="only valid for scene=iaas"):
             _lwd(
                 SINGLE_PAIR,
                 "edge",

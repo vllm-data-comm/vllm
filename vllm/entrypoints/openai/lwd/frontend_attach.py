@@ -871,7 +871,7 @@ def create_frontend_registration_server(
     if not plan.client_count <= client_count <= LWD_API_MAX_FRONTENDS:
         raise ValueError(
             f"[LWD] API server count ({client_count}) must cover the "
-            f"edge_share frontend plan ({plan.client_count}) and stay "
+            f"iaas frontend plan ({plan.client_count}) and stay "
             f"within the reserved engine IO band ({LWD_API_MAX_FRONTENDS})"
         )
     # Bidirectional conflict check, authority side: the primary's own

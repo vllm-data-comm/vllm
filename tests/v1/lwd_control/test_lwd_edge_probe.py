@@ -54,7 +54,7 @@ def _config(prefix_enabled: bool) -> SimpleNamespace:
                 tenant_key_file=None,
                 source_ip=None,
             ),
-            topology=SimpleNamespace(deployment=SimpleNamespace(scene="lwd_cluster")),
+            topology=SimpleNamespace(deployment=SimpleNamespace(scene="maas")),
             instance_id=0,
         ),
         cache_config=SimpleNamespace(

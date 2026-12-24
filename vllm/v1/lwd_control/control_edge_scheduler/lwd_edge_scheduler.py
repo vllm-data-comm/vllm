@@ -165,7 +165,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         assert lwd_config is not None
         self._lwd_instance_id = lwd_instance_identity(lwd_config, 0)
         self._lwd_edge_share = (
-            lwd_config.topology.deployment.scene == "edge_share"
+            lwd_config.topology.deployment.scene == "iaas"
             and not lwd_config.topology.dynamic_membership
         )
         connections = tuple(
