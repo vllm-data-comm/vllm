@@ -1030,6 +1030,7 @@ def test_cloud_revoke_cannot_race_a_validated_hello_back_into_registration() -> 
             },
         )(),
     }
+    scope["lwd_file_logger"] = scope["lwd_logger"]
     exec(compile(module, "<cloud-control-plane>", "exec"), scope)
     spec = type(
         "Spec",

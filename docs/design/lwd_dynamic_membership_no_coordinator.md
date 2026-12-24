@@ -568,7 +568,7 @@ sequenceDiagram
 ### 7.3 新边加入
 
 1. 新边只配置自己的 `name`、本实例 DP0、**云候选 CIDR**、最多16个 coord 端口（缺省16个）和全局 `gateway.url`。
-2. 边后台持续执行有界发现，对响应去重并取得各云完整描述，形成运行时本地视图；零云不阻塞 Engine 自启动，但没有可用云时请求 fail-closed。
+2. 边在创建 Engine 进程前全量扫描候选云 DP0，校验并按云名去重。只有扫描完整结束、至少发现一朵云且无身份冲突才继续启动。空结果和同名云身份冲突都按 `discovery.scan_interval_s`（默认 5 秒）重试，同名冲突同时记录异常；协议校验失败直接报错。启动等待预算为 30 分钟，包含扫描耗时。到期不再发起新一轮扫描；已开始的扫描自然结束后检查时间，逾期即抛出 `TimeoutError`，不接受迟到的结果。持续同名冲突也在同一预算到期后抛出 `TimeoutError`。此阶段不发 PREPARE；Engine 启动后由后台重新扫描并维护运行时本地视图。
 3. 对每朵已发现云逐一直连 DP0 PREPARE，再分别连接所有 DP，失败时有界重试。
 4. **每朵云的全部 DP READY 后即开放该云路由**，不等待首轮其他云；后续发现的云也在后台预建，未 READY 前不进入该边本地可用集合。
 5. 既有云只增加来自该边的运行时连接；其他边和其他云不修改配置或重启。
@@ -883,18 +883,18 @@ P(h) = 3 × D(h)
 
 ### 13.2 边侧发现与真实运行时接缝
 
-- `lwd_dynamic_membership/lwd_discovery.py`：仅在边后台线程展开 `cloud_cidrs × coord_ports`，有界并发获取 DP0 描述，按 `cloud_name` 去重；逐云 PREPARE、重试、READY 和 release。扫描失败只增加退避，不删除成员；PREPARE 对已接受会话幂等，旧会话 DRAINING 只记录 INFO 并等待下一次扫描，真正的建链和本地释放失败分别指数退避；release 在独立后台线程执行，不阻塞发现循环，重连 READY 后记录旧、新 session。
+- `lwd_dynamic_membership/lwd_discovery.py`：启动探测和运行期后台发现均展开 `cloud_cidrs × coord_ports`，有界并发获取 DP0 描述并按 `cloud_name` 去重。运行期逐云 PREPARE、重试、READY 和 release。后台扫描失败只增加退避，不删除成员；PREPARE 对已接受会话幂等，旧会话 DRAINING 只记录 INFO 并等待下一次扫描，真正的建链和本地释放失败分别指数退避；release 在独立后台线程执行，不阻塞发现循环，重连 READY 后记录旧、新 session。
 - `lwd_dynamic_membership/lwd_edge_driver.py`：HTTP 在发现线程，连接命令通过 WAKEUP 进入 Engine 线程；Host open 后由 Engine 每次 step 以零超时短轮询 Worker readiness，发现线程不阻塞等待 UCX 建链。发现层并行提交同一云所有 DP，只有每个 DP 都完成 ZMQ 注册和 CloudParams 交换后才逐个开放路由并完成对应 future；部分 DP READY 不放流。连接/激活命令等待 Engine 确认最多60秒，若启动握手配置更短则沿用短值；释放命令与远程 DOWN 轮询最多等待10秒；对端不可达时抛出独立远程释放结果，由发现层完成本地强制释放。
 - `lwd_dynamic_membership/lwd_edge_runtime.py`：从描述构造本边到云各 DP 的 `LwdDPConnection`，实际执行 Worker Host build/wait、ZMQ 注册、CloudParams/prefix 校验和 seat-pool 路由开放。启动日志分别打印 discovery HTTP、长握手、Engine 命令确认和 release 超时。
 - `lwd_dynamic_membership/lwd_cloud_adapter.py`、`lwd_cloud_runtime.py`、`lwd_membership_reporter.py`：云 Engine 执行 Worker build/wait/remove、MQ 装配、请求归属排空、ZMQ allow/revoke，以及跨机 DP READY/RELEASED 回报；每个 DP 按认证帧 `last_seen` 和 `control_plane.peer_liveness_timeout_s` 检测失联边，经现有 DP report 通道推进 DRAINING/DOWN 和资源回收。PREPARE 已创建 Host 资源但一直未收到合法 HELLO 的半建链也按同一超时回收，复用 retire/expire/remove/revoke 和超时回报，不强删仍可能 busy 的资源。已经 DRAINING 的连接也持续参与失联判断；控制通道因撤销或不可达被移除后仍保留该 peer 的待回收身份，新 PREPARE 授权接受新 incarnation 时才清除上一 incarnation 的断连判定，避免新数据面在新 HELLO 前被误回收；相同 registration 的幂等重试不清除当前 incarnation 的有效断连判定。确认对端死亡后清理无法再完成的 seqno/C2E 并同步 abort 活跃请求，但保留迟到 ADD tombstone，随后仍复用 Host/D2H 安全回收。
 - `vllm/v1/lwd_control/control_edge_scheduler/`、`control_cloud_scheduler/`：动态事件接入、按连接调度与路由摘除、请求终止/排空、probe/gateway/heartbeat/prefix 状态清理；外部 API 网关仍处理真实请求的选云、prefix 和 usage。动态 `lwd_cluster/edge_share` 统一以本机 `edge_name` 路由；只有静态 `edge_share` 的共享 Engine 使用请求 `client_index`，该旧行为保留不变。
-- `vllm/v1/lwd_control/lwd_comm/`：动态握手使用字符串名称、双边 boot、descriptor/session；边 DEALER 可零云启动，云 ROUTER 动态 allow。HELLO 校验、session 更新和 peer 注册与 Engine 侧 revoke 共用状态锁，网络回复在锁外发送，避免已撤销会话被并发 HELLO 复活；ZMQ 单链删除通过 IO 线程 Event 同步，最多等待30秒。静态数值身份和静态握手路径保留。
+- `vllm/v1/lwd_control/lwd_comm/`：动态握手使用字符串名称、双边 boot、descriptor/session；边 DEALER 初始无预置连接，云 ROUTER 动态 allow。HELLO 校验、session 更新和 peer 注册与 Engine 侧 revoke 共用状态锁，网络回复在锁外发送，避免已撤销会话被并发 HELLO 复活；ZMQ 单链删除通过 IO 线程 Event 同步，最多等待30秒。静态数值身份和静态握手路径保留。
 - `vllm/distributed/lwd/host/lwd_host_channels.py`、`ucx_io.py`、`vllm/v1/lwd_comm/data_comm/`：云按本进程 DP 预绑定共享 UCX listener，允许零边启动；边只主动 connect；按连接 open/wait/remove，并归还内存账本。单链 remove 只关闭 IO 并注销 listener token，不 unbind 共享 listener；只有进程级 `lwd_destroy_host_channels()` 才关闭 listener。Host sender、UCT/UCP IO/supervisor/accept 或 daemon dispatcher 未在 join 超时内退出时，关闭操作抛错并保留 link、控制连接、共享内存和内存账本，后续重试完成全部线程退出后才释放；部分 IO 已关闭的连接可重入清理。bind/unbind 均记录地址、端口和原因。动态功能不要求 HCCL 动态建组。
 - `vllm-ascend/vllm_ascend/worker/lwd_edge_model/lwd_edge_worker.py` 和 `lwd_cloud_model/lwd_cloud_worker.py`：TP0 执行实际 Host build/wait/remove；云各 TP 更新连接簿。会话替换时 endpoint 先关闭旧 Host IO、取消预投 receive 并丢弃缓存 FIFO，再等待 D2H 事件安全释放 early-recv/stager，最后回收 MQ；新会话重新建立 FIFO 并解除失败隔离。动态模式下全部连接永久失败时 early-recv 线程保留以接受后续新会话；若线程已退出，等待循环持续执行退役连接 drain，直到 D2H 完成或超时，避免只检查一次就释放 busy 资源。非所属 DP/TP 返回 `None`，Engine 要求恰好一个 Worker 拥有该 Host endpoint。
 
 ### 13.3 生命周期与删除语义
 
-第一阶段按“**每边到某云全部 DP READY 后，独立开放该云路由**”运行，不等待其他边，也不要求首轮所有已发现云都 READY 后才开放 API。边自身没有任何可用云时，请求 fail-closed；网关选中某边尚未 READY 的云时，只由该边拒绝，不在请求热路径补链。零云启动不会伪造可用路由。
+第一阶段按“**每边到某云全部 DP READY 后，独立开放该云路由**”运行，不等待其他边，也不要求首轮所有已发现云都 READY 后才开放 API。边自身没有任何可用云时，请求 fail-closed；网关选中某边尚未 READY 的云时，只由该边拒绝，不在请求热路径补链。启动探测成功不代表路由已 READY。
 
 持续缺席删除的语义是：
 
@@ -911,6 +911,16 @@ P(h) = 3 × D(h)
 云不可用时，入口准入和探测后的路由拒绝均通过原生 `FinishReason.ERROR` 返回 `RequestError(code="cloud_unavailable", retryable=True)`，`message` 保留实际 gate/route 原因，不再只留下笼统的 `Request failed`。入口拒绝直接完成响应；调用方随后会统一入队的路径仍先记录原因并走一次 abort 结算，避免重复完成请求。真正的 preconnect/release 失败 WARNING 记录 `elapsed`、`attempt`、`retry_in` 和异常，旧会话 DRAINING 等待只记录 INFO；边云启动日志分别汇总发现、长握手、Engine 命令确认、release 或 peer-liveness 超时。
 
 ### 13.4 验证范围与未交付边界
+
+**动态边启动白盒验收**：设置 `VLLM_LWD_LOG_LEVEL=INFO`，在父进程 `CoreEngineProcManager` 创建 `context.Process` 处观察是否放行，结合边侧日志和云 DP0 的 GET/POST 记录判断。以下为验收步骤，不代表已在设备上执行。
+
+| 场景 | 操作 | 预期结果 |
+| --- | --- | --- |
+| 云晚于边就绪 | 先启动边，让云 DP0 至少两轮返回 503，再让全部云 DP 就绪 | 出现 `No cloud discovered`，等待期间不创建 Engine、无 PREPARE；全量扫描通过后记录 `Discovered clouds`，仅此时创建 Engine，后台重新发现后才 PREPARE |
+| 持续无云 | 全部候选端口不可用，保持 30 分钟 | 空扫描按配置间隔重试，不再发起超出预算的新扫描；在途扫描结束后报 `Dynamic edge startup timed out`，父进程非零退出，未创建 Engine |
+| 同名云 | 两个候选端口提供同名、不同 boot 的有效描述 | 两份描述均被读取，记录 `cloud name/boot conflict` 并重试；冲突消失前不创建 Engine；持续冲突达到 30 分钟后报启动超时 |
+| 运行期全掉线 | 已建联后关闭全部云，超过 30 分钟再启动云 | 边进程存活，继续后台扫描，云恢复后重新建联；启动超时不作用于运行期 |
+| 非动态边 | 使用静态边配置或启动云侧 | 不进入边侧启动等待，沿用原启动流程 |
 
 代码级验证为不依赖 NPU/UCX 设备的轻量 Python UT：动态配置、HTTP、扫描/重试、状态机、Worker/Engine 边界、单链释放、名称路由，以及原静态八种布局和 HCCL ranks/world 回归。动态 `edge_share` 另有边云本地配置和 `edge_name` 身份回归，静态 `edge_share` 另有 `client_index` 身份回归；动态 scene 兼容不改变静态共享 Engine 语义。测试位于 `vllm/tests/config/lwd/test_dynamic*.py`、`test_topology*.py`、`vllm/tests/v1/lwd_control/test_lwd_handshake.py`，以及 `vllm-ascend/tests/ut/worker/test_lwd_edge_worker_runtime.py`、`test_lwd_cloud_worker_dp_guard.py`。
 
@@ -953,7 +963,7 @@ P1–P3 的主路径已落到上述模块：本地名称配置、DP0 动态 HTTP
 | --- | --- | ---: |
 | 配置与名称协议 | 复用通用块与 `LwdInstance/LwdDP`，本节点 `name` 映射运行时 `edge_name/cloud_name`，同云共享完整 `dp[]`，静态兼容、同名去重和冲突校验 | 2–3 |
 | DP0描述与运行时拓扑 | 仅DP0提供动态描述、各DP保留网关业务coord、整云SELF_READY门控、边按ZMQ/UCX描述增量建链、版本 fencing、同IP多服务识别 | 3–4 |
-| 连接建立与READY | 云零边预绑定、边空启动、DP0 PREPARE、每DP真实连接就绪、全DP汇总与回滚 | 3–5 |
+| 连接建立与READY | 云零边预绑定、边启动等待发现云、DP0 PREPARE、每DP真实连接就绪、全DP汇总与回滚 | 3–5 |
 | 请求和batch名称路由 | `(edge_name, request_id)`、网关结果校验、云复用DOWN拆回、abort/usage/seqno隔离 | 2–3 |
 | 回收、容量与安全 | 两阶段DRAIN、按连接释放、MQ/stager/账本清理、staging背压、认证和fencing | 3–4 |
 | 公共自动化测试与文档 | 两仓UT、同机多云、跨机2DP、并发增删、异常分支、配置和运维文档 | 2–3 |

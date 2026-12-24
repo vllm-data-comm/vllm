@@ -40,12 +40,18 @@ def comm_modules(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
         package.__path__ = []
         monkeypatch.setitem(sys.modules, name, package)
     logger = types.ModuleType("vllm.lwd_logger")
-    logger.init_lwd_logger = lambda name: _Logger()
-    logger.lwd_logger = _Logger()
+    logger.__dict__.update(
+        init_lwd_logger=lambda name: _Logger(),
+        lwd_logger=_Logger(),
+        lwd_file_logger=_Logger(),
+    )
     monkeypatch.setitem(sys.modules, logger.__name__, logger)
     network = types.ModuleType("vllm.utils.network_utils")
-    network.is_valid_ipv6_address = lambda host: ":" in host
-    network.split_zmq_path = lambda endpoint: ("tcp", endpoint, 0)
+    network.__dict__.update(
+        make_zmq_path=lambda scheme, host, port: f"{scheme}://{host}:{port}",
+        is_valid_ipv6_address=lambda host: ":" in host,
+        split_zmq_path=lambda endpoint: ("tcp", endpoint, 0),
+    )
     monkeypatch.setitem(sys.modules, network.__name__, network)
     topology = importlib.import_module("lwd_config_under_test.topology")
     monkeypatch.setitem(sys.modules, "vllm.config.lwd.topology", topology)
@@ -54,8 +60,9 @@ def comm_modules(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
         enabled=False, heartbeat=lambda **kwargs: None
     )
     monkeypatch.setitem(sys.modules, observability.__name__, observability)
-    loaded = []
+    loaded = {}
     for name in (
+        "lwd_zmq_path",
         "lwd_link_protocol",
         "lwd_handshake",
         "lwd_transport",
@@ -69,8 +76,12 @@ def comm_modules(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
         module = importlib.util.module_from_spec(spec)
         monkeypatch.setitem(sys.modules, module_name, module)
         spec.loader.exec_module(module)
-        loaded.append(module)
-    return loaded[0], loaded[2], loaded[3]
+        loaded[name] = module
+    return (
+        loaded["lwd_link_protocol"],
+        loaded["lwd_transport"],
+        loaded["lwd_control_plane"],
+    )
 
 
 class _Socket:
