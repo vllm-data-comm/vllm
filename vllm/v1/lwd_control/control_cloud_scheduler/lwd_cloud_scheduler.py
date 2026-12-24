@@ -564,8 +564,6 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 self._lwd_append_carrier_c2e(
                     carrier[:4], engine_core_outputs, nonce_snapshot, committed
                 )
-        elif LwdControlDiag.disable_down_enabled():
-            self._lwd_append_diag_c2e(engine_core_outputs, nonce_snapshot)
         return engine_core_outputs
 
     def _lwd_cleanup_arrivals(
@@ -600,11 +598,6 @@ class LwdCloudScheduler(LwdBaseScheduler):
             meta.num_accepted_tokens,
             finish_reasons,
         )
-        token_ids: list[list[int]] = []
-        if LwdControlDiag.token_passthrough_enabled():
-            token_ids = LwdControlDiag.bypass_token_payload(
-                meta.req_ids, engine_core_outputs
-            )
         self.pending_c2e.append(
             LwdC2eNotify(
                 hidden_num_elements=meta.hidden_num_elements,
@@ -613,41 +606,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 req_ids=meta.req_ids,
                 finish_reasons=finish_reasons,
                 down_seqno=meta.down_seqno,
-                token_ids=token_ids,
                 prefix_nonces=self._lwd_c2e_prefix_nonces(meta.req_ids, nonce_snapshot),
             )
         )
-
-    def _lwd_append_diag_c2e(
-        self,
-        engine_core_outputs: dict[int, EngineCoreOutputs],
-        nonce_snapshot: dict[str, int],
-    ) -> None:
-        rows = LwdControlDiag.disable_down_rows(engine_core_outputs)
-        if not rows:
-            return
-        rows_by_edge: dict[int, dict[str, list[int]]] = {}
-        for request_id, token_ids in rows.items():
-            edge_id, _ = parse_edge_id(request_id)
-            rows_by_edge.setdefault(edge_id, {})[request_id] = token_ids
-        for edge_rows in rows_by_edge.values():
-            request_ids = list(edge_rows)
-            self.pending_c2e.append(
-                LwdC2eNotify(
-                    hidden_num_elements=0,
-                    top_id_ths=[],
-                    num_accepted_tokens=[],
-                    req_ids=request_ids,
-                    finish_reasons=self._lwd_c2e_finish_reasons(
-                        request_ids, engine_core_outputs
-                    ),
-                    down_seqno=-1,
-                    token_ids=[edge_rows[request_id] for request_id in request_ids],
-                    prefix_nonces=self._lwd_c2e_prefix_nonces(
-                        request_ids, nonce_snapshot
-                    ),
-                )
-            )
 
     @staticmethod
     def _lwd_carrier_to_meta(carrier: LwdDownCarrier) -> LwdC2eMeta:
