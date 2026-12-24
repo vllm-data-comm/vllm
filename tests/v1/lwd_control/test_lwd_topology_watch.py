@@ -113,7 +113,7 @@ def _payload(instances: int) -> dict[str, Any]:
     """An N-pair edge_share host-comm topology."""
     return {
         "deployment": {
-            "scene": "edge_share",
+            "scene": "iaas",
             "edges_num": instances,
             "clouds_num": instances,
             "data_plane_comm": "host",
@@ -161,7 +161,7 @@ def _cluster_payload(edges: int, clouds: int) -> dict[str, Any]:
     edge."""
     return {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": clouds,
             "data_plane_comm": "host",
@@ -618,14 +618,14 @@ def test_the_watch_gate_watches_only_the_shared_side_of_the_scene(
     def gated(role: str, scene: str, *, host_comm: bool) -> bool:
         return engine(role, scene, host_comm=host_comm)._lwd_topology_watch_enabled()
 
-    assert gated("edge", "edge_share", host_comm=True)
+    assert gated("edge", "iaas", host_comm=True)
     # lwd_cluster: every engine watches (each applies its own instance).
-    assert gated("edge", "lwd_cluster", host_comm=True)
-    assert gated("cloud", "lwd_cluster", host_comm=True)
+    assert gated("edge", "maas", host_comm=True)
+    assert gated("cloud", "maas", host_comm=True)
     # The fresh side of edge_share and device comm never watch.
-    assert not gated("cloud", "edge_share", host_comm=True)
-    assert not gated("edge", "edge_share", host_comm=False)
-    assert not gated("cloud", "lwd_cluster", host_comm=False)
+    assert not gated("cloud", "iaas", host_comm=True)
+    assert not gated("edge", "iaas", host_comm=False)
+    assert not gated("cloud", "maas", host_comm=False)
 
 
 def test_the_cloud_engine_admits_edges_and_builds_the_data_plane(
@@ -758,7 +758,7 @@ def _shared_cloud_write(path: Path, edges: int) -> None:
     derived from it) mandatory."""
     payload = {
         "deployment": {
-            "scene": "lwd_cluster",
+            "scene": "maas",
             "edges_num": edges,
             "clouds_num": 1,
             "data_plane_comm": "host",

@@ -184,7 +184,7 @@ def test_api_config_requires_an_edge_instance(tmp_path: Path) -> None:
 def test_api_is_rejected_outside_edge_share_on_host_comm() -> None:
     """A shared engine is exclusive to edge_share, on both data planes."""
     payload = host_cluster_payload({0: {"rpc_port": _ENDPOINT}})
-    with pytest.raises(ValueError, match="only valid for scene=edge_share"):
+    with pytest.raises(ValueError, match="only valid for scene=iaas"):
         LwdTopology.from_dict(payload)
 
 

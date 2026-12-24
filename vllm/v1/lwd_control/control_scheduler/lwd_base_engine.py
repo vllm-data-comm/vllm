@@ -221,8 +221,7 @@ class LwdBaseEngineCore(EngineCoreProc):
             return False
         scene = self.lwd_config.topology.deployment.scene
         return self.lwd_config.topology.is_host_comm and (
-            scene == "lwd_cluster"
-            or (scene == "edge_share" and self.lwd_config.role == "edge")
+            scene == "maas" or (scene == "iaas" and self.lwd_config.role == "edge")
         )
 
     def _lwd_start_topology_watch(self) -> None:
