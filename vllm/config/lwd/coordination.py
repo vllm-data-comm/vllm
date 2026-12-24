@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic.dataclasses import dataclass
 
+from vllm.lwd_logger import lwd_logger
+
 from .topology import LwdCoordination, LwdString
 
 
@@ -22,13 +24,9 @@ class LwdCoordinationConfig(LwdCoordination):
         return cls(**(defaults | raw))
 
     def validate_role(self, role: str) -> None:
-        if (
-            self.enabled
-            and role == "edge"
-            and not self.tenant_key_file
-            and not self.placement_only
-        ):
-            raise ValueError(
-                "[LWD] edge coordination requires tenant_key_file "
-                "unless placement_only is true"
+        if self.enabled and role == "edge" and not self.tenant_key_file:
+            lwd_logger.warning(
+                "[LWD] edge coordination enabled without tenant_key_file; "
+                "a shared fallback tenant key will be used "
+                "(non-production escape hatch)"
             )
