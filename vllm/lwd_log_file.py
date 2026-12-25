@@ -860,6 +860,10 @@ def configure_lwd_log_file(lwd_config: "LwdConfig | None", process_kind: str) ->
 
     """
     global _sink
+    from vllm.lwd_ttft import ttft
+
+    if lwd_config is not None:
+        ttft.role = f"{lwd_config.role}:{lwd_config.instance_id}:{process_kind}"
     if not LOG_FILE_ENABLED or lwd_config is None or _sink is not None:
         return
     if process_kind not in PROCESS_KINDS:
@@ -906,6 +910,12 @@ def configure_lwd_log_file(lwd_config: "LwdConfig | None", process_kind: str) ->
         LwdLogFileHandler(sink, VLLM_FILE_LEVEL, vllm_console_format),
     )
     atexit.register(shutdown_lwd_log_file)
+
+    if ttft.enabled:
+        attach_lwd_log_file_handler(
+            "lwd.ttft", LwdLogFileHandler(sink, logging.INFO, lwd_console_format)
+        )
+        atexit.register(ttft.flush)
 
 
 def lwd_log_file_path() -> str | None:

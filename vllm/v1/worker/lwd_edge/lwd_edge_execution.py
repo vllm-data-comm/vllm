@@ -23,6 +23,7 @@ from vllm.distributed.lwd.lwd_types import (
     connection_from,
 )
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
 from vllm.utils.torch_utils import PIN_MEMORY
 from vllm.v1.core.sched.output import LwdEmbedBatch, LwdUnembedBatch
@@ -199,7 +200,12 @@ class LwdEdgeExecutionMixin:
         assert self.worker is not None
         if request.seqno is None:
             raise ValueError("[LWD] UP sends require a sequence number")
-        future = self.worker.comm_service.submit_send(request)
+        ttft.begin((request.connection, request.seqno), "up_send")
+        try:
+            future = self.worker.comm_service.submit_send(request)
+        except Exception:
+            ttft.mark((request.connection, request.seqno), "up_submit_error", done=True)
+            raise
         pending = self._lwd_up_send_inflight.setdefault(request.connection, deque())
         pending.append((request.seqno, future))
 
@@ -214,6 +220,10 @@ class LwdEdgeExecutionMixin:
         engine aborts the involved requests and keeps serving. Device comm
         (HCCL) has no dynamic link and keeps the original semantics, so the
         original exception propagates untouched."""
+        ttft.metric("transfer_error", 1, (connection, seqnos[:1], type(exc).__name__))
+        if not req_ids:
+            for seq in seqnos:
+                ttft.mark((connection, seq), "up_failed", done=True)
         if self._lwd_host_comm:
             raise LwdTransferFailedError(connection, seqnos, req_ids) from exc
         raise exc
@@ -230,6 +240,7 @@ class LwdEdgeExecutionMixin:
                 seqno, future = pending.popleft()
                 try:
                     future.result()
+                    ttft.mark((connection, seqno), "up_reaped", done=True)
                 except Exception as exc:
                     self._lwd_up_send_watermarks[connection] = seqno
                     self._lwd_raise_transfer_failure(connection, [seqno], exc)
@@ -304,6 +315,7 @@ class LwdEdgeExecutionMixin:
         if not batch_meta.token_ids:
             return self._lwd_watermarked_output(connection)
 
+        prep_start = time.monotonic()
         self._lwd_register_engram_prompts(scheduler_output)
         # Flatten all requests' prompt tokens into one batch (order = req_ids).
         flat_token_ids = [
@@ -331,7 +343,11 @@ class LwdEdgeExecutionMixin:
         else:
             embeds = model.embed_input_ids(token_ids_tensor)  # (total_N, H)
         _t_fwd = time.monotonic()
+        ttft.ms("embed_prep", prep_start, seqno, _t0)
+        ttft.ms("embed_forward", _t0, (seqno, len(flat_token_ids)), _t_fwd)
         payload = self._lwd_build_up_payload(seqno, embeds, flat_token_ids, batch_meta)
+        packed = time.monotonic()
+        ttft.ms("up_pack", _t_fwd, seqno, packed)
 
         # mrope positions ride the control plane with the RangeNotify
         # (wire_version>=2); the data plane sends only the main embeds
@@ -348,6 +364,7 @@ class LwdEdgeExecutionMixin:
             seqno=seqno,
         )
         self._lwd_submit_up_send(request)
+        ttft.ms("up_submit", packed, (connection, seqno))
         # [Lwd][perf] TTFT probes: forward = the embed forward;
         # submit_send = snapshot clone + broadcast submit (including the
         # bridge's handle.wait) — if the UP world broadcast is waiting on
@@ -413,6 +430,7 @@ class LwdEdgeExecutionMixin:
                 req_data.prompt_token_ids, dtype=torch.int64
             )
 
+    @ttft.timed("edge_engram_hash")
     def _lwd_engram_hashes(self, batch_meta: LwdEmbedBatch) -> torch.Tensor:
         """Compute Engram bucket indices in the same row order as the embeddings."""
         assert self.engram_hasher is not None
@@ -489,7 +507,8 @@ class LwdEdgeExecutionMixin:
         _t_post = time.monotonic()
         # Complete the receive before consuming a potentially reused buffer.
         try:
-            result = recv_future.wait()
+            with ttft.span("down_wait", (connection, seqno)):
+                result = recv_future.wait()
             tensor = result.tensor
             if tensor is None:
                 raise RuntimeError("[LWD] DOWN receive completed without a tensor")
@@ -536,6 +555,9 @@ class LwdEdgeExecutionMixin:
             sampled_token_ids.append(flat_ids[off : off + accept])
             off += len(ranks)
         _t_sel = time.monotonic()
+        ttft.ms("down_post", _t0, seqno, _t_post)
+        ttft.ms("lm_head", _t_tensor, seqno, _t_lm)
+        ttft.ms("select", _t_lm, seqno, _t_sel)
         # [Lwd][perf] Temporary probes attributing single-request latency:
         # post_recv = posting the irecv; wait_tensor = waiting for the
         # tensor to land (network); lm_head = the vocabulary forward

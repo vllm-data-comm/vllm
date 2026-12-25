@@ -45,6 +45,7 @@ from vllm.distributed.parallel_state import (
 from vllm.envs import enable_envs_cache
 from vllm.logger import configure_logging, init_logger
 from vllm.lwd_log_file import configure_lwd_log_file
+from vllm.lwd_ttft import ttft
 from vllm.platforms import current_platform
 from vllm.tracing import instrument, maybe_init_worker_tracer
 from vllm.utils import numa_utils
@@ -1141,6 +1142,7 @@ class WorkerProc:
         if (response_mq := self.worker_response_mq) is not None:
             response_mq.enqueue(result)
 
+    @ttft.timed("down_meta_d2h")
     def _lwd_harvest_connection_carriers(
         self, carriers: Any, ready_events: Any
     ) -> list:

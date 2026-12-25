@@ -27,6 +27,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1 import (
 from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadata
 from vllm.distributed.kv_transfer.kv_connector.v1.metrics import KVConnectorStats
 from vllm.logger import init_logger
+from vllm.lwd_ttft import ttft
 from vllm.multimodal import MULTIMODAL_REGISTRY, MultiModalRegistry
 from vllm.multimodal.encoder_budget import MultiModalBudget
 from vllm.multimodal.utils import get_mm_features_in_window
@@ -907,6 +908,10 @@ class Scheduler(SchedulerInterface):
                     ):
                         break
 
+                    ttft.metric("running_kv_hold", num_new_tokens, (
+                        request.request_id, request.num_computed_tokens,
+                        self.kv_cache_manager.block_pool.get_num_free_blocks(),
+                    ))
                     # The request cannot be scheduled.
                     # Preempt the lowest-priority request.
                     if self.policy == SchedulingPolicy.PRIORITY:
@@ -1023,6 +1028,8 @@ class Scheduler(SchedulerInterface):
 
             def skip_request(from_queue: RequestQueue) -> None:
                 request_to_skip = from_queue.pop_request()
+                ttft.metric("defer", 1, (request_to_skip.request_id,
+                            request_to_skip.status.name, request_to_skip.num_stale_output_tokens))
                 self.deferred_waiting.add(request_to_skip)
                 if self._holds_kv_blocks(request_to_skip):
                     step_skipped_kv_holding.appendleft(request_to_skip)
@@ -1041,6 +1048,7 @@ class Scheduler(SchedulerInterface):
                 # in `running` but still hold a model-runner request slot.
                 num_running = len(self.running) + self.num_waiting_for_streaming_input
                 if num_running >= self.max_num_active_reqs:
+                    ttft.metric("active_cap", num_running, self.max_num_active_reqs)
                     break
 
                 request = request_queue.peek_request()
@@ -1424,6 +1432,10 @@ class Scheduler(SchedulerInterface):
                     has_scheduled_reqs=bool(self.running),
                 )
 
+                ttft.metric("kv_hold" if new_blocks is None else "kv_admit",
+                            num_new_tokens, (request_id, num_computed_tokens,
+                            self.kv_cache_manager.block_pool.get_num_free_blocks(),
+                            reserved_blocks, token_budget, num_replay_tokens))
                 if new_blocks is None:
                     # The request cannot be scheduled.
 
@@ -1505,6 +1517,10 @@ class Scheduler(SchedulerInterface):
                 # LWD: the first successful admission settles the prefix
                 # snapshot (pins released, snapshot retired).
                 self.kv_cache_manager.lwd_commit_allocation(request)
+                if num_replay_tokens:
+                    ttft.metric("swa_replay", num_replay_tokens, request_id)
+                if request.num_preemptions:
+                    ttft.metric("resumed_at", num_computed_tokens, request_id)
                 self.deferred_waiting.discard(request)
                 self.running.append(request)
                 if num_external_computed_tokens > 0:
@@ -1774,6 +1790,12 @@ class Scheduler(SchedulerInterface):
         self._free_request_blocks(request)
         self.encoder_cache_manager.free(request)
         self._inflight_prefills.discard(request)
+        request._ttft_high = max(getattr(request, "_ttft_high", 0),
+                                 request.num_computed_tokens - request.num_in_flight_tokens)
+        ttft.metric("preempt", request.num_computed_tokens, (
+            request.request_id, request.num_prompt_tokens, request.num_output_tokens,
+            request.num_preemptions + 1, drop_stale_output,
+        ))
         request.status = RequestStatus.PREEMPTED
         request.num_computed_tokens = 0
         if request.spec_token_ids:
@@ -1811,6 +1833,13 @@ class Scheduler(SchedulerInterface):
         num_scheduled_tokens = scheduler_output.num_scheduled_tokens
         for req_id, num_scheduled_token in num_scheduled_tokens.items():
             request = self.requests[req_id]
+            if request.num_preemptions and (high := getattr(request, "_ttft_high", 0)):
+                start = request.num_computed_tokens
+                repeated = min(num_scheduled_token, high - start)
+                if repeated > 0:
+                    ttft.metric("recompute_scheduled", repeated, (req_id, start, high))
+                if start + num_scheduled_token >= high:
+                    request._ttft_high = 0
             request.num_computed_tokens += num_scheduled_token
             request.num_in_flight_tokens += num_scheduled_token
             if self.defer_block_free:

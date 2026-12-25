@@ -43,6 +43,7 @@ from vllm.distributed.aux_output_connector.worker import (
 from vllm.distributed.parallel_state import get_dcp_group, get_pp_group
 from vllm.forward_context import BatchDescriptor, set_forward_context
 from vllm.logger import init_logger
+from vllm.lwd_ttft import ttft
 from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
 from vllm.model_executor.layers.mamba.ops.ssu_dispatch import (
     initialize_mamba_ssu_backend,
@@ -1815,6 +1816,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # cross-attention cache with dynamic encoder outputs.
             skip_compiled = True
 
+        trace_step = (not dummy_run and self.vllm_config.lwd_config is not None
+                      and not getattr(ttft.local, "mute", False))
+        dispatch_start = time.monotonic()
         batch_desc, dp_sync_state = dispatch_cg_and_sync_dp(
             self.cudagraph_manager,
             num_reqs,
@@ -1833,6 +1837,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             allow_skip_drafts=scheduler_output.skip_drafts,
         )
 
+        if trace_step:
+            ttft.ms("dp_dispatch", dispatch_start, (self.dp_rank, num_toks, batch_desc.num_tokens))
+            prep_start = time.monotonic()
         if batch_desc.num_tokens == 0:
             # All DP ranks have zero tokens to run.
             empty_output = self.kv_connector.no_forward(scheduler_output)
@@ -2033,6 +2040,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         )
         self.step_timing.forward_start()
 
+        if trace_step:
+            forward_start = time.monotonic()
+            ttft.ms("prepare", prep_start, num_toks, forward_start)
         # Run model.
         if batch_desc.cg_mode == CUDAGraphMode.FULL:
             # Use explicit cudagraph replay for FULL mode.
@@ -2082,6 +2092,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     # Eager (NONE): call the raw model directly.
                     model_output = self.model(**model_inputs)
 
+        if trace_step:
+            ttft.ms("forward_host", forward_start, (batch_desc.cg_mode.name, num_toks))
         self.kv_connector.finish_forward()
 
         if self.is_last_pp_rank:
@@ -2288,6 +2300,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 self.speculator.prepare_watermarking(
                     self.sampler, input_batch.idx_mapping
                 )
+            draft_start = time.monotonic()
             with use_workspace_lane(self._draft_workspace_lane):
                 draft_tokens = self.speculator.propose(
                     input_batch,
@@ -2305,6 +2318,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     dp_sync_state=dp_sync_state,
                     mm_inputs=mm_inputs,
                 )
+            if self.vllm_config.lwd_config is not None and not getattr(ttft.local, "mute", False):
+                ttft.ms("draft", draft_start, num_spec_tokens)
             if num_spec_tokens < self.num_speculative_steps:
                 draft_tokens[:, num_spec_tokens:] = -1
             self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens

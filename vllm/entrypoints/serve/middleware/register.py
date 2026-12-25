@@ -45,6 +45,10 @@ def init_entrypoints_middleware(
         from vllm.entrypoints.serve.elastic_ep.middleware import ScalingMiddleware
 
         app.add_middleware(ScalingMiddleware)
+        from vllm.lwd_ttft import TTFTMiddleware, ttft
+
+        if ttft.enabled:
+            app.add_middleware(TTFTMiddleware)
 
     if "realtime" in supported_tasks:
         # Add WebSocket metrics middleware

@@ -9,6 +9,7 @@ import torch
 from vllm.config import VllmConfig
 from vllm.config.lwd import LwdConnectionId
 from vllm.distributed.parallel_state import get_pcp_group, get_tp_group
+from vllm.lwd_ttft import ttft
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import parse_edge_id
 from vllm.v1.worker.gpu.input_batch import InputBatch
@@ -211,6 +212,7 @@ class LwdCloudModelRunnerMixin(GPUModelRunner):
         )
         self.model_state.lwd_input_assembler.align_consumed(view)
 
+    @ttft.timed("down_pack")
     def _lwd_collect_down_payloads(
         self,
         batch: LwdDownBatch,

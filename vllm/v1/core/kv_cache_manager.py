@@ -8,6 +8,7 @@ from typing import Literal, overload
 
 from vllm.distributed.kv_events import BlockStored, KVCacheEvent
 from vllm.logger import init_logger
+from vllm.lwd_ttft import ttft
 from vllm.utils.math_utils import cdiv
 from vllm.v1.core.kv_cache_coordinator import (
     HybridKVCacheCoordinator,
@@ -567,7 +568,11 @@ class KVCacheManager:
                 prefill_end=prefill_end,
             )
             required_blocks = num_blocks_to_allocate + watermark_blocks
-            if required_blocks > self.block_pool.get_num_free_blocks():
+            free = self.block_pool.get_num_free_blocks()
+            ttft.metric("isl_hold" if required_blocks > free else "isl_pass",
+                        required_blocks, (request.request_id, free, watermark_blocks,
+                                          total_computed_tokens, full_num_tokens))
+            if required_blocks > free:
                 return None
 
         num_tokens_main_model = total_computed_tokens + num_new_tokens
@@ -606,6 +611,10 @@ class KVCacheManager:
         # additional watermark of headroom for waiting/preempted admissions.
         available_blocks = self.block_pool.get_num_free_blocks() - reserved_blocks
         required_blocks = num_blocks_to_allocate + watermark_blocks
+        if required_blocks > available_blocks or request.status != RequestStatus.RUNNING:
+            ttft.metric("blocks_hold" if required_blocks > available_blocks else "blocks_pass",
+                        required_blocks, (request.request_id, available_blocks,
+                        watermark_blocks, reserved_blocks, num_tokens_need_slot))
         if required_blocks > available_blocks:
             # Cannot allocate new blocks
             return None

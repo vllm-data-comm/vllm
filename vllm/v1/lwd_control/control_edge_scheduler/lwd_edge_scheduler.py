@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from vllm.config.lwd import LwdConnectionId
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.v1.core.sched.output import (
     LwdBatch,
     LwdBatchType,
@@ -508,6 +509,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             or self._lwd_embed_dispatchable()
         )
 
+    @ttft.timed("edge_schedule")
     def _lwd_schedule_step(self) -> SchedulerOutput:
         """Reserve queue capacity for UNEMBED, otherwise dispatch EMBED first."""
         if (
@@ -517,7 +519,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         ):
             return self._lwd_schedule_unembed()
         if self._lwd_pending_refills:
+            ttft.metric("edge_refill_queue", len(self._lwd_pending_refills))
             return self._lwd_dispatch_refill(self._lwd_pending_refills.popleft())
+
         LwdControlDiag.edge_step_activity(
             len(self.running),
             sum(1 for _ in self._lwd_reqs_in_phase(LwdReqPhase.DECODE, self.running)),
@@ -542,11 +546,20 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             connection_id = connections[index]
             if not self._lwd_has_prefill_work(connection_id):
                 continue
-            if self._lwd_accounts[connection_id].is_gated(
-                self._lwd_seat_cap,
-                self._lwd_has_prefill_chunk_inflight(connection_id),
-                num_running_reqs=self._lwd_running_on(connection_id),
-            ):
+            account = self._lwd_accounts[connection_id]
+            resume = self._lwd_has_prefill_chunk_inflight(connection_id)
+            running = self._lwd_running_on(connection_id)
+            held = account.is_gated(
+                self._lwd_seat_cap, resume, num_running_reqs=running
+            )
+            reason = "resume" if resume else "open"
+            if held:
+                reason = "seats" if running >= self._lwd_seat_cap else "pending"
+            ttft.metric("gate_" + reason, len(self.waiting), (
+                connection_id, running, self._lwd_seat_cap, account.pending_chunks(),
+                account.max_pending_chunks, len(self.unembed_notify_queue),
+            ))
+            if held:
                 continue
             return index, connection_id
         return None
@@ -592,6 +605,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         if dp_idx is None:
             return self._lwd_schedule_abort_notice()
         out = self._lwd_schedule_batch(dp_idx)
+        ttft.metric("edge_batch_tokens", sum(out.num_scheduled_tokens.values()), dp_idx)
         if not out.num_scheduled_tokens:
             return self._lwd_schedule_abort_notice()
         self.lwd_edge_notify_range(dp_idx, out)
@@ -618,6 +632,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         """Consume a c2e notify to produce an UNEMBED batch."""
         if self.unembed_notify_queue:
             dp_idx, notify = self.unembed_notify_queue.popleft()
+            ttft.notify(notify, "unembed")
             return lwd_build_unembed_batch(dp_idx, notify)
         return SchedulerOutput.make_empty()
 
@@ -636,6 +651,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             if account is None:
                 continue
             account.note_send_watermark(watermark)
+            ttft.metric("pending_chunks", account.pending_chunks(), (connection_id, watermark))
             self._lwd_announced_refills = {
                 key
                 for key in getattr(self, "_lwd_announced_refills", set())
@@ -731,6 +747,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 accepted, bool(sampled_token_ids), finished_now
             )
             if disposition == "skip":
+                ttft.metric("zero_accept", 1, (request_id, notify.down_seqno))
                 # Zero-accepted live row: no delivery, no empty output, and
                 # no needless debug-tax logging
                 continue
@@ -741,6 +758,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 self.vllm_config,
             )
             if disposition == "error":
+                ttft.mark(request_id, "unembed_error", notify.down_seqno, done=True)
                 # [Lwd][eos-trace] point B: leave a trace for kill rows;
                 # pair by down_seqno with A (cloud zero-accepted row) / C
                 # (worker missing row) to settle the root cause
@@ -767,6 +785,8 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             request = self.requests[request_id]
             client_index = getattr(request, "client_index", 0)
             if sampled_token_ids:
+                if not request.num_output_tokens:
+                    ttft.mark(request_id, "edge_first", notify.down_seqno, done=True)
                 request.append_output_token_ids(sampled_token_ids)
                 if self.lwd_on_tokens is not None:
                     self.lwd_on_tokens(request)
@@ -865,6 +885,12 @@ class LwdEdgeScheduler(LwdBaseScheduler):
                 else self._lwd_chunk_unit
             ),
         )
+        if not req_ids:
+            ttft.metric("picker_empty", len(self.waiting), (dp_idx, len(running),
+                        len(waiting), free_seq, self._lwd_chunk_unit))
+        ttft.metric("picker_selected", len(req_ids), (
+            dp_idx, len(running), len(waiting), free_seq, self.max_num_scheduled_tokens,
+        ))
         return req_ids, expected
 
     def _lwd_schedule_batch(self, dp_idx: LwdConnectionId) -> SchedulerOutput:
@@ -1071,6 +1097,9 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             request = self.requests.get(request_id)
             if request is None:
                 continue
+            ttft.mark(request_id, "first_range", once=True)
+            if request.num_computed_tokens >= request.num_prompt_tokens:
+                ttft.mark(request_id, "last_range", once=True)
             if not getattr(request, "lwd_first_range_announced", False):
                 request.lwd_first_range_announced = True
                 # A refill held back until this first range can go out now.
@@ -1358,6 +1387,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
     def _lwd_settle_request(self, request_id: str) -> None:
         """Drop all request state on finish/abort. Send watermarks alone
         release pending batches after the first token."""
+        ttft.mark(request_id, "edge_empty", done=True)
         self._lwd_prefix_hits.pop(request_id, None)
         account = self._lwd_account_of(request_id)
         if account is None:

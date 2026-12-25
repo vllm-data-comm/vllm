@@ -788,6 +788,16 @@ class OutputProcessor:
                 )
 
             if req_state.is_prefilling:
+                if len(new_token_ids):
+                    import time
+                    from vllm.lwd_ttft import ttft
+
+                    if engine_core_timestamp:
+                        ttft.ms("edge_output_ipc", engine_core_timestamp, req_id)
+                    if req_state.stats is not None:
+                        ttft.metric("arrival_first_token_ms",
+                                    (time.time() - req_state.stats.arrival_time) * 1000,
+                                    req_id)
                 if engine_core_output.prefill_stats is not None:
                     req_state.num_cached_tokens = (
                         engine_core_output.prefill_stats.num_cached_tokens

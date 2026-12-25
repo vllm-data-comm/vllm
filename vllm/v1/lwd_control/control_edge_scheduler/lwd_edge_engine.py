@@ -30,6 +30,7 @@ from vllm.config.lwd.topology import LwdDPConnection
 from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_peer
 from vllm.exceptions import VLLMValidationError
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.outputs import RequestError
 from vllm.v1.core.sched.output import LwdBatchType
 from vllm.v1.engine import (
@@ -723,6 +724,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 len(msg.req_ids),
                 msg.hidden_num_elements,
             )
+            ttft.notify(msg, "c2e")
+            ttft.metric("down_queue", len(self.scheduler.unembed_notify_queue), connection_id)
             self.scheduler.unembed_notify_queue.append((connection_id, msg))
             self.input_queue.put_nowait((EngineCoreRequestType.WAKEUP, None))
             return True
@@ -766,6 +769,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             )
         lwd_logger.info("[cloud-params] %s limits verified: %s", dp_idx, local)
 
+    @ttft.timed("edge_ctrl_send")
     def _lwd_send_to_cloud(
         self,
         dp_idx: LwdConnectionId,
@@ -799,6 +803,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                     if isinstance(message, LwdRangeNotify):
                         lwd_observability.count(dp_idx, "UP", "RANGE_SENT")
                     return
+                ttft.metric("edge_ctrl_full", attempt + 1, (dp_idx, type(message).__name__))
                 time.sleep(_LWD_SEND_RETRY_INTERVAL_S * (attempt + 1))
         except LwdPeerNotRegisteredError:
             lwd_logger.error(
@@ -817,6 +822,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
     # ------------------------------------------------------------------ #
     # Engine interface overrides                                         #
     # ------------------------------------------------------------------ #
+    @ttft.timed("edge_preprocess")
     def preprocess_add_request(self, request: EngineCoreRequest) -> tuple[Request, int]:
         # Reject unsupported parameters on the request-scoped input path,
         # before the engine loop can probe a cloud or enqueue the request.
@@ -845,6 +851,9 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._send_request_validation_error(request, error)
 
     def add_request(self, request: Request, _request_wave: int = 0) -> None:
+        ttft.metric("arrival_edge_add_ms", (time.time() - request.arrival_time) * 1000,
+                    request.request_id)
+        ttft.begin(request.request_id, "edge_add", request.num_prompt_tokens)
         lwd_logger.info(
             "[edge] request received req=%s tokens=%d (admit + announce)",
             request.request_id,
@@ -906,6 +915,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         reason: str,
         code: str = "cloud_unavailable",
     ) -> None:
+        ttft.mark(request_id, "rejected", code, done=True)
         self._send_finish_outputs_to_client(
             [request_id],
             client_index,
@@ -972,6 +982,8 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 )
                 return
             self._lwd_notify_request(dp_idx, request)
+            ttft.mark(request.request_id, "announced")
+            ttft.metric("route", 1, (request.request_id, dp_idx))
             self._lwd_probe_manager.mark_admitted(
                 request.request_id, getattr(request, "lwd_prefix_nonce", 0)
             )
@@ -981,6 +993,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             raise
 
     def _lwd_enqueue_request(self, request: Request) -> None:
+        ttft.mark(request.request_id, "edge_queue")
         super().add_request(request)
 
     def _lwd_on_control_io_tick(self) -> None:
@@ -1087,6 +1100,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         request: Request,
         completion: LwdProbeCompletion | None = None,
     ) -> None:
+        ttft.mark(request.request_id, "probe_done" if completion else "no_probe")
         preferred = self._lwd_preferred_connection(completion)
         control = getattr(self, "_lwd_prefix_control", None)
         speculative = control is not None and control.speculative(completion, request)
@@ -1430,6 +1444,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         if control is not None:
             control.prepare_abort(request_ids)
         for request_id in request_ids:
+            ttft.mark(request_id, "edge_abort", done=True)
             self._lwd_probe_manager.abort(request_id)
             self._lwd_probe_chains.pop(request_id, None)
         routed_aborts = self.scheduler.lwd_edge_abort(request_ids)

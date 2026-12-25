@@ -779,6 +779,13 @@ class AsyncLLM(EngineClient):
         """
         q: RequestOutputCollector | None = None
         try:
+            from vllm.lwd_ttft import http_start, ttft
+
+            started = time.monotonic()
+            ingress = http_start.get()
+            if ingress is not None:
+                ttft.ms("http_to_generate", ingress, request_id)
+            first_token = True
             q = await self.add_request(
                 request_id,
                 prompt,
@@ -796,6 +803,7 @@ class AsyncLLM(EngineClient):
             )
 
             # The output_handler task pushes items into the queue.
+            ttft.ms("add_request", started, q.request_id)
             # This task pulls from the queue and yields to caller.
             finished = False
             while not finished:
@@ -808,6 +816,11 @@ class AsyncLLM(EngineClient):
                 assert isinstance(out, RequestOutput)
                 finished = out.finished
                 if out is not STREAM_FINISHED:
+                    if first_token and any(len(o.token_ids) for o in out.outputs):
+                        first_token = False
+                        ttft.ms("generate_first_yield", started, q.request_id)
+                        if ingress is not None:
+                            ttft.ms("http_first_yield", ingress, q.request_id)
                     yield out
 
         # If the request is disconnected by the client, generate()

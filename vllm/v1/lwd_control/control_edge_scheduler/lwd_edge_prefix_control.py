@@ -9,6 +9,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.utils.hashing import get_hash_fn_by_name
 from vllm.v1.core.kv_cache_utils import get_request_block_hasher, init_none_hash
 from vllm.v1.engine import EngineCoreRequestType
@@ -147,6 +148,8 @@ class LwdEdgePrefixControl:
         if pending is None or pending[0].lwd_prefix_nonce != reply.nonce:
             return True
         request, timer = self._pending.pop(reply.request_id)
+        ttft.mark(reply.request_id, "ready_error" if reply.error else "ready")
+        ttft.metric("ready_hit", reply.hit_tokens, (reply.request_id, reply.replay_start))
         timer.cancel()
         if getattr(request, "lwd_speculative_prefix", False):
             # The request is already scheduled at its probe hit; the cloud

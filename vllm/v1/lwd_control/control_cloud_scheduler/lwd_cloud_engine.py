@@ -31,6 +31,7 @@ from vllm.config.lwd import LwdConnectionId, LwdTopologyIncrement
 from vllm.config.lwd.topology import LwdDP, LwdDPConnection
 from vllm.distributed.lwd.lwd_payload_scrambler import lwd_register_scramble_peer
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
 from vllm.v1.core.kv_cache_utils import BlockHash
 from vllm.v1.engine import EngineCoreRequestType
@@ -478,6 +479,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             self._lwd_cloud_params,
         )
 
+    @ttft.timed("cloud_ctrl_send")
     def _lwd_send_until_queued(
         self,
         peer: LwdPeer,
@@ -493,6 +495,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         message has no receiver."""
         try:
             while not self._lwd_send(peer, message, extra=extra):
+                ttft.metric("cloud_ctrl_full", 1, (peer, type(message).__name__))
                 if self.shutdown_state != EngineShutdownState.RUNNING:
                     lwd_logger.error(
                         "[LWD][cloud] %s to edge %s dropped: shutting down "
@@ -516,6 +519,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def _lwd_send_prefix_ready(
         self, request_id: str, hit_tokens: int, nonce: int, error: str = ""
     ) -> None:
+        if error:
+            ttft.mark(request_id, "reserve_error", done=True)
         peer = self._lwd_ledger.request_routes.get(request_id)
         if peer is None:
             # The edge aborted this generation (or its connection failed)
@@ -594,6 +599,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     def add_request(self, request: Request, request_wave: int = 0) -> None:
         nonce = getattr(request, "lwd_prefix_nonce", 0)
         request_id = request.request_id
+        ttft.mark(request_id, "cloud_add")
         if self._lwd_ledger.consume_stale_add(request_id, nonce):
             # The edge aborted this generation after its RequestNotify but
             # before this queued ADD was consumed: never resurrect it.
@@ -643,6 +649,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             return
         try:
             hit_tokens = reservations.reserve(request)
+            ttft.mark(request_id, "reserved")
+            ttft.metric("reserved_hit", hit_tokens, request_id)
         except Exception as exc:
             lwd_logger.exception("[LWD][prefix] reserve failed req=%s", request_id)
             self._lwd_send_prefix_ready(request_id, 0, nonce, error=str(exc))
@@ -1007,6 +1015,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 "RequestNotify prompt lengths were recorded"
             )
         self._lwd_ledger.track_range(connection_id, notify.seqno, request_ids)
+        for rid in request_ids:
+            ttft.mark(rid, "first_hint", once=True)
+        ttft.begin((connection_id, notify.seqno), "hint", request_ids[:1])
         from vllm_ascend.worker.lwd_cloud_model.lwd_pre_recv import (
             make_recv_hint,
             post_irecv_hint,
@@ -1054,6 +1065,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
     ) -> None:
         request_id = notify.request_id
         self._lwd_ledger.prompt_lens[request_id] = notify.num_prompt_tokens
+        ttft.begin(request_id, "cloud_notify", notify.num_prompt_tokens)
         # Zero is a real generation nonce, not an absent value. Always replace
         # the previous generation before any ERROR/abort path reads the ledger.
         self._lwd_ledger.request_nonces[request_id] = notify.prefix_nonce
@@ -1104,6 +1116,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             )
             return
         self.scheduler._lwd_refill_gate.discard(request_id)
+        ttft.mark(request_id, "cloud_abort", done=True)
         self.scheduler._lwd_refill_pending.pop(request_id, None)
         reservations = getattr(self.scheduler, "lwd_prefix_reservations", None)
         if reservations is not None:
@@ -1490,6 +1503,8 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         whether the connection may come back: the permanent failed marking
         stays with the caller (a link error retires its in-flight requests
         but leaves the connection recoverable)."""
+        for seq in tuple(self._lwd_ledger.pending_seqnos.get(connection, ())):
+            ttft.mark((connection, seq), "hint_drop", done=True)
         ledger = self._lwd_ledger
         request_ids = [
             request_id
@@ -1509,6 +1524,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                 ledger.retire_pending_add(
                     request_id, ledger.request_nonces.get(request_id, 0)
                 )
+            ttft.mark(request_id, "link_drop", done=True)
             ledger.retire_request(request_id, preserve_prompt=True)
             self.aborts_queue.put_nowait([request_id])
             self.input_queue.put_nowait((EngineCoreRequestType.ABORT, [request_id]))
@@ -1529,6 +1545,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
         ledger = self._lwd_ledger
         pending = ledger.pending_seqnos.get(connection_id, {})
         request_ids = pending.get(seqno)
+        ttft.mark((connection_id, seqno), "arrival" if arrived else "no_rows", done=True)
         if not arrived or request_ids is None:
             return
         touched: list[tuple[str, int, int]] = []
@@ -1546,6 +1563,9 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
             previous = self.scheduler.lwd_recv_rows.get(request_id, 0)
             if rows > previous:
                 self.scheduler.lwd_recv_rows[request_id] = rows
+                ttft.mark(request_id, "first_w1", once=True)
+                if rows >= ledger.prompt_lens.get(request_id, rows + 1):
+                    ttft.mark(request_id, "last_w1", once=True)
                 touched.append((request_id, previous, rows))
         if touched:
             lwd_logger.info("[LWD][cloud] arrival high watermarks updated: %s", touched)
@@ -1603,6 +1623,7 @@ class LwdCloudEngineCoreMixin(LwdBaseEngineCore):
                     ],
                 )
                 self._lwd_send_until_queued(peer, restored)
+                ttft.notify(notify, "cloud_c2e", done=True)
                 # Finished routes stay pinned until every pending C2E has
                 # flushed; later zero-accepted/retirement notices are legal.
                 for index, request_id in enumerate(notify.req_ids):

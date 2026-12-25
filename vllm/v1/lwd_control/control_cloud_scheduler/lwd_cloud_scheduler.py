@@ -22,6 +22,7 @@ import torch
 
 from vllm.config.lwd import LwdConnectionId
 from vllm.lwd_logger import lwd_logger
+from vllm.lwd_ttft import ttft
 from vllm.v1.core.kv_cache_utils import KVCacheBlock
 from vllm.v1.core.sched.output import (
     LwdBatch,
@@ -102,6 +103,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self._lwd_prefill_group_cursor = 0
         self.lwd_finished_records: dict[str, tuple[int, int | None, int]] = {}
         self.lwd_hash_block_size = 0
+        ttft.role = f"cloud:dp{self.vllm_config.parallel_config.data_parallel_index}:engine"
         self.lwd_prefix_hits: dict[str, int] = {}
         # Wired by the cloud engine during assembly: merges early-recv
         # completions right before windows are collected (prefix-cache init
@@ -114,10 +116,16 @@ class LwdCloudScheduler(LwdBaseScheduler):
         """Keep the engine alive until an abort-only worker notice is sent."""
         return bool(self._lwd_abort_pending) or super().has_requests()
 
+    @ttft.timed("cloud_schedule")
     def _lwd_schedule_step(self) -> SchedulerOutput:
         decode_ids = self._lwd_collect_decode_requests()
         decode_exact = self._lwd_compute_decode_consumption(decode_ids)
         room = self.max_num_scheduled_tokens - decode_exact
+        pool = self.kv_cache_manager.block_pool
+        ttft.metric("cloud_waiting", len(self.waiting) + len(self.kv_holding_waiting),
+                    (len(self.running), len(self.deferred_waiting), self.max_num_active_reqs))
+        ttft.metric("kv_used_pct", pool.get_usage() * 100, pool.get_num_free_blocks())
+        ttft.metric("decode_budget", decode_exact, (len(decode_ids), room))
         windows = self._lwd_collect_prefill_windows(room)
         if windows:
             out = self._lwd_dispatch_windows(windows, decode_ids, decode_exact)
@@ -125,6 +133,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
             out = self._lwd_schedule(decode_ids)
         if windows:
             self._lwd_verify_w2(out, windows, decode_exact)
+        if out.num_scheduled_tokens:
+            ttft.begin(("batch", id(out)), "dispatch",
+                       (len(decode_ids), len(windows), sum(out.num_scheduled_tokens.values())))
         self._lwd_attach_request_metadata(out)
         self._lwd_attach_abort_notice(out)
         return out
@@ -239,6 +250,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
             h_prime = clamped_hit
 
         reservations.reserve_hit(request, groups, h_prime, shared_prefix_boundary)
+        ttft.metric("readmit_hit", h_prime, (request.request_id, floor, recv_rows))
         if h_prime >= floor:
             return True
         # Same replay window as the speculative shortfall: the batch starts at
@@ -266,6 +278,8 @@ class LwdCloudScheduler(LwdBaseScheduler):
             raise RuntimeError("[LWD] refill channel is not wired")
         prefix_nonce = getattr(request, "lwd_prefix_nonce", 0)
         self._lwd_refill_gate.add(request.request_id)
+        ttft.begin(("refill", request.request_id), "refill", (start_row, floor))
+        ttft.metric("refill_rows", floor - start_row, request.request_id)
         self._lwd_refill_pending[request.request_id] = _LwdRefillPending(
             hit_tokens, prefix_nonce
         )
@@ -290,6 +304,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
         self._lwd_refill_pending.pop(request_id)
         self._lwd_refill_gate.discard(request_id)
         self.lwd_prefix_hits[request_id] = pending.hit_tokens
+        ttft.mark(("refill", request_id), "refill_done", done=True)
         if request is not None:
             request.lwd_resume_cap_tokens = pending.hit_tokens  # type: ignore[attr-defined]
 
@@ -314,6 +329,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
         )
         for request in ordered:
             if room <= 0:
+                ttft.metric("budget_hold", 1, (request.request_id, room))
                 break
             request_id = request.request_id
             if request_id in self._lwd_dropped or request.is_finished():
@@ -321,6 +337,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
             start = request.num_computed_tokens
             if prefix_enabled:
                 if request_id in self._lwd_refill_gate:
+                    ttft.metric("refill_hold", 1, request_id)
                     continue
                 if start == 0:
                     if (
@@ -335,16 +352,20 @@ class LwdCloudScheduler(LwdBaseScheduler):
                 continue
             recv_rows = self.lwd_recv_rows.get(request_id, 0)
             arrived = recv_rows - start
+            detail = (request_id, start, recv_rows, request.num_prompt_tokens, room)
             if arrived <= 0:
+                ttft.metric("w1_hold", request.num_prompt_tokens - start, detail)
                 continue
             num_rows = min(arrived, room)
             if num_rows < room and recv_rows < request.num_prompt_tokens:
+                ttft.metric("partial_hold", arrived, detail)
                 continue
             lookahead = getattr(self, "_lwd_prefill_lookahead_tokens", 0)
             if (
                 start + num_rows < request.num_prompt_tokens
                 and start + num_rows + lookahead > recv_rows
             ):
+                ttft.metric("lookahead_hold", lookahead, detail)
                 continue
             windows.append(_LwdPrefillWindow(request, num_rows, start))
             room -= num_rows
@@ -378,8 +399,16 @@ class LwdCloudScheduler(LwdBaseScheduler):
         for window in windows:
             request_id = window.request.request_id
             scheduled = out.num_scheduled_tokens.get(request_id, 0)
+            ttft.metric("w2_rows" if scheduled else "native_hold", scheduled, (
+                request_id, window.start, window.num_rows,
+                self.lwd_recv_rows.get(request_id, 0), window.request.status.name,
+                self.kv_cache_manager.block_pool.get_num_free_blocks(),
+            ))
             if scheduled == 0:
                 continue
+            ttft.mark(request_id, "first_w2", once=True)
+            if window.start + scheduled >= window.request.num_prompt_tokens:
+                ttft.mark(request_id, "last_w2", once=True)
             recv_rows = self.lwd_recv_rows.get(request_id, 0)
             lookahead = getattr(self, "_lwd_prefill_lookahead_tokens", 0)
             needs_lookahead = (
@@ -448,6 +477,8 @@ class LwdCloudScheduler(LwdBaseScheduler):
         if request_id in self._lwd_dropped:
             return
         self._lwd_dropped.add(request_id)
+        ttft.mark(request_id, "dropped", done=True)
+        ttft.mark(("refill", request_id), "refill_abort", done=True)
         self._lwd_abort_pending.append(request_id)
         request = self.requests.get(request_id)
         if request is not None:
@@ -542,6 +573,7 @@ class LwdCloudScheduler(LwdBaseScheduler):
         scheduler_output: SchedulerOutput,
         model_runner_output: ModelRunnerOutput,
     ) -> dict[int, EngineCoreOutputs]:
+        ttft.mark(("batch", id(scheduler_output)), "harvest", done=True)
         nonce_snapshot = {
             request_id: getattr(request, "lwd_prefix_nonce", 0)
             for request_id, request in self.requests.items()
@@ -592,6 +624,9 @@ class LwdCloudScheduler(LwdBaseScheduler):
     ) -> None:
         meta = self._lwd_carrier_to_meta(carrier)
         meta.num_accepted_tokens = [committed.get(rid, 0) for rid in meta.req_ids]
+        for rid, accepted in zip(meta.req_ids, meta.num_accepted_tokens):
+            if accepted:
+                ttft.mark(rid, "cloud_token", once=True)
         LwdControlDiag.cloud_step(self, meta, engine_core_outputs)
         finish_reasons = self._lwd_c2e_finish_reasons(meta.req_ids, engine_core_outputs)
         LwdControlDiag.trace_cloud_c2e_rows(
