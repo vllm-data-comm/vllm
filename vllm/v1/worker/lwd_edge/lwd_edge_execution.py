@@ -457,11 +457,7 @@ class LwdEdgeExecutionMixin:
             output.req_id_to_index = {
                 req_id: index for index, req_id in enumerate(batch_meta.req_ids)
             }
-            output.sampled_token_ids = (
-                [list(token_ids) for token_ids in batch_meta.token_ids]
-                if batch_meta.token_ids
-                else [[] for _ in batch_meta.req_ids]
-            )
+            output.sampled_token_ids = [[] for _ in batch_meta.req_ids]
             return output
 
         model = self.get_model()

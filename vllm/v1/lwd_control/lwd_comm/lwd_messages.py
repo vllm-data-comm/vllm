@@ -280,7 +280,8 @@ class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg
     """Cloud -> edge. Metadata of one cloud step.
 
     Arrives before the step's hidden states so the edge can post a receive of
-    the exact size. `hidden_num_elements == 0` only finishes requests.
+    the exact size. `hidden_num_elements == 0` finishes requests or settles
+    errors without a DOWN frame.
     """
 
     hidden_num_elements: int
@@ -293,9 +294,6 @@ class LwdC2eNotify(msgspec.Struct, gc=False, tag=True):  # type: ignore[call-arg
     down_seqno: int = -1
     """Channel sequence number of this step's DOWN hidden-state transfer; the
     edge pairs its receive with it."""
-    token_ids: list[list[int]] = []
-    """Diagnostics only: accepted token ids per request; empty unless the
-    edge skips sampling."""
     prefix_nonces: list[int] = []
     """Generation of each request row, aligned with req_ids."""
     extra: _LwdExtraMap | None = None

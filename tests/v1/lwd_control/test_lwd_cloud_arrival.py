@@ -45,7 +45,6 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdRangeNotify,
     LwdRequestNotify,
 )
-from vllm.v1.lwd_control.lwd_control_diag import LwdControlDiag
 from vllm.v1.request import RequestStatus
 
 
@@ -987,38 +986,6 @@ def test_c2e_prefix_nonces_read_from_snapshot() -> None:
     scheduler = _scheduler(request)
 
     assert scheduler._lwd_c2e_prefix_nonces(["p", "missing"], {"p": 7}) == [7, 0]
-
-
-@pytest.mark.parametrize(("nonce", "finish_code"), [(7, 0), (9, 2)])
-def test_update_c2e_preserves_nonce_after_finish_and_abort(
-    monkeypatch: pytest.MonkeyPatch, nonce: int, finish_code: int
-) -> None:
-    request = _request()
-    request.lwd_prefix_nonce = nonce
-    scheduler = _scheduler(request)
-    scheduler.pending_c2e = []
-    scheduler._lwd_diag = SimpleNamespace(observe_spec_acceptance=Mock())
-
-    def finish_and_delete(
-        self, scheduler_output: object, model_runner_output: object
-    ) -> dict[int, SimpleNamespace]:
-        self.requests.clear()
-        output = SimpleNamespace(
-            request_id="p", finish_reason=finish_code, new_token_ids=[]
-        )
-        return {0: SimpleNamespace(finished_requests={"p"}, outputs=[output])}
-
-    monkeypatch.setattr(AsyncScheduler, "update_from_output", finish_and_delete)
-    monkeypatch.setattr(LwdControlDiag, "disable_down_enabled", lambda: True)
-    monkeypatch.setattr(LwdControlDiag, "disable_down_rows", lambda outputs: {"p": []})
-
-    scheduler.update_from_output(
-        SchedulerOutput.make_empty(), SimpleNamespace(lwd_down_carriers=None)
-    )
-
-    assert scheduler.requests == {}
-    assert scheduler.pending_c2e[0].prefix_nonces == [nonce]
-    assert scheduler.pending_c2e[0].finish_reasons == [finish_code]
 
 
 def test_visible_set_releases_only_successful_prefix_allocation(

@@ -704,8 +704,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
         outputs: dict[int, list[EngineCoreOutput]] = {}
         finished: dict[int, set[str]] = {}
         # accepted is position-aligned with rows (same contract as
-        # lwd_build_unembed_batch); the DISABLE_DOWN bypass carries no
-        # accepted, so token presence/absence is used instead
+        # lwd_build_unembed_batch)
         accepts = notify.num_accepted_tokens
         prefix_nonces = notify.prefix_nonces
         if prefix_nonces and len(prefix_nonces) != len(notify.req_ids):
@@ -726,7 +725,7 @@ class LwdEdgeScheduler(LwdBaseScheduler):
             finish_reason = self._lwd_finish_code(notify, index)
             finished_now = finish_reason is not None
             sampled_token_ids = list(sampled_token_map.get(request_id, []))
-            accepted = accepts[index] if accepts else (1 if sampled_token_ids else 0)
+            accepted = accepts[index]
             disposition = self._lwd_row_disposition(
                 accepted, bool(sampled_token_ids), finished_now
             )
@@ -1446,7 +1445,6 @@ def lwd_build_unembed_batch(
             recv_num_elements=notify.hidden_num_elements,
             out_token_idxs=[],
             top_id_ths=list(notify.top_id_ths),
-            token_ids=[list(t) for t in notify.token_ids],
             connection_id=dp_idx,
         ),
     )
