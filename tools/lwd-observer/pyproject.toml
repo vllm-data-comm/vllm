@@ -1,0 +1,16 @@
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "lwd-observer"
+version = "0.2.0"
+requires-python = ">=3.10"
+description = "Opt-in LWD Cloud Engine observation and offline DP balance reports"
+readme = "README.md"
+
+[project.entry-points."vllm.general_plugins"]
+lwd_observer = "lwd_observer:register"
+
+[project.scripts]
+lwd-observer = "lwd_observer.cli:main"
