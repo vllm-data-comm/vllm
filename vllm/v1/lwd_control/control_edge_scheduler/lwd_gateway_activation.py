@@ -25,7 +25,11 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_probe_runtime import (
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_SAMPLING_DEFAULTS
-from vllm.v1.lwd_control.lwd_comm.lwd_prefix import PROBE_HEADROOM_S, LwdProbeResult
+from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    FALLBACK_TENANT_KEY,
+    PROBE_HEADROOM_S,
+    LwdProbeResult,
+)
 from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import validate_source_ip
 from vllm.v1.lwd_control.lwd_dynamic_membership.lwd_connection_pool import (
     LwdOnDemandConnectionPool,
@@ -100,13 +104,16 @@ class LwdGatewayActivationManager:
         return lwd_instance_identity(self._vllm_config.lwd_config, request.client_index)
 
     def _key(self) -> bytes:
-        if self._tenant_key is None:
-            path = self._vllm_config.lwd_config.coordination.tenant_key_file
-            if path:
-                with open(path, "rb") as key_file:
-                    self._tenant_key = key_file.read()
-            else:
-                self._tenant_key = b""
+        if self._tenant_key is not None:
+            return self._tenant_key
+        path = self._vllm_config.lwd_config.coordination.tenant_key_file
+        if not path:
+            # Engine assembly already warned via _lwd_check_tenant_key_setup;
+            # fall back silently here.
+            self._tenant_key = FALLBACK_TENANT_KEY
+            return self._tenant_key
+        with open(path, "rb") as key_file:
+            self._tenant_key = key_file.read()
         return self._tenant_key
 
     def _client(self, url: str, block_size: int) -> LwdGatewayClient:
@@ -116,10 +123,11 @@ class LwdGatewayActivationManager:
             return client
         lwd_config = self._vllm_config.lwd_config
         coordination = lwd_config.coordination
+        prefix_enabled = bool(self._vllm_config.cache_config.enable_prefix_caching)
         client = LwdGatewayClient(
             url,
             block_size,
-            self._key(),
+            self._key() if prefix_enabled else None,
             consumer_id=coordination.consumer_id,
             connect_timeout=lwd_config.topology.gateway.connect_timeout,
             processor_fingerprint=self._processor_fingerprint,

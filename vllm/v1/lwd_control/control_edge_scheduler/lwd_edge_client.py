@@ -17,6 +17,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_mm_identity import (
     negotiate_lwd_protocol,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    DIGEST_SIZE,
     HEADER_CLOUD_ID,
     HEADER_EDGE_ID,
     HEADER_ENGINE_INDEX,
@@ -66,7 +67,7 @@ class LwdEdgePrefixClient:
         self,
         control_url: str,
         block_size: int,
-        tenant_key: bytes,
+        tenant_key: bytes | None,
         consumer_id: str | None = None,
         connect_timeout: float = 10.0,
         processor_fingerprint: bytes | None = None,
@@ -77,7 +78,16 @@ class LwdEdgePrefixClient:
         if probe_timeout <= 0:
             raise ValueError("probe_timeout must be positive")
         self._control_url = control_url
-        self._hasher = LwdPrefixHasher(tenant_key, block_size, processor_fingerprint)
+        if tenant_key is None:
+            # Pure placement (prefix caching off): no HMAC hasher. The
+            # manifest still carries a full-length zero digest chain because
+            # the cloud's from_openai_request enforces hash count and length.
+            self._hasher: LwdPrefixHasher | None = None
+            self._block_size = block_size
+        else:
+            self._hasher = LwdPrefixHasher(
+                tenant_key, block_size, processor_fingerprint
+            )
         self._mm_abi_header: str | None = (
             mm_abi_header_value(processor_fingerprint)
             if processor_fingerprint is not None
@@ -90,6 +100,8 @@ class LwdEdgePrefixClient:
 
     @property
     def block_size(self) -> int:
+        if self._hasher is None:
+            return self._block_size
         return self._hasher.block_size
 
     def build_manifest(
@@ -98,6 +110,17 @@ class LwdEdgePrefixClient:
         prompt_token_ids: list[int],
         media_items: Sequence[Any] = (),
     ) -> LwdPrefixManifest:
+        if self._hasher is None:
+            prompt_tokens = len(prompt_token_ids)
+            count = prompt_tokens // self._block_size
+            has_partial_tail = prompt_tokens % self._block_size != 0
+            return LwdPrefixManifest(
+                request_id=request_id,
+                prompt_tokens=prompt_tokens,
+                block_size=self._block_size,
+                full_block_hashes=(b"\x00" * DIGEST_SIZE,) * count,
+                tail_hash=(b"\x00" * DIGEST_SIZE) if has_partial_tail else None,
+            )
         return self._hasher.build_manifest(
             request_id, prompt_token_ids, media_items=media_items
         )
