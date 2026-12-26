@@ -264,6 +264,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_prefix_enabled = bool(
             self.vllm_config.cache_config.enable_prefix_caching
         )
+        self._lwd_warn_tenant_key_setup()
         self._lwd_prefix_control = (
             LwdEdgePrefixControl(self, LWD_PREFIX_READY_TIMEOUT_S)
             if self._lwd_prefix_enabled
@@ -523,6 +524,21 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         self._lwd_retired_heartbeat_routes = set(failed_routes)
         for connection in failed:
             self._lwd_reset_connection(connection, "heartbeat confirmed silent")
+
+    def _lwd_warn_tenant_key_setup(self) -> None:
+        # TODO(lwd): tenant_key_file is a stopgap. When tenant identity moves
+        # to a different mechanism, remove or rework this warning gate. It only
+        # warns — an unusable tenant key must never block startup; with prefix
+        # caching off the key is not read at all, and with it on the
+        # probe/activation paths fall back to a shared key.
+        coordination = self.lwd_config.coordination
+        if coordination is None or not coordination.enabled:
+            return
+        if self._lwd_prefix_enabled and not coordination.tenant_key_file:
+            lwd_logger.warning(
+                "[LWD] prefix caching is on but tenant_key_file is unset; "
+                "requests fall back to a shared escaped key"
+            )
 
     def _lwd_apply_silent_clouds(self, verdict: LwdHeartbeatVerdict) -> None:
         """Route the cloud-grained verdict to the active probe sink.

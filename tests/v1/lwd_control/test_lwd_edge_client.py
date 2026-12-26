@@ -15,6 +15,7 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_gateway_client import (
     LwdGatewayClient,
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    DIGEST_SIZE,
     HEADER_EDGE_ID,
     HEADER_PROBE_NONCE,
     HEADER_USAGE_EXECUTION_TIMEOUT_MS,
@@ -382,3 +383,23 @@ def test_usage_unavailable_comment_accepts_sse_whitespace(
     with caplog.at_level(logging.INFO):
         asyncio.run(run())
     assert "usage unavailable in stream" in caplog.text
+
+
+def test_placement_hash_builds_zero_manifest_without_hasher() -> None:
+    client = LwdEdgePrefixClient("http://cloud1:8101", 4, None)
+
+    assert client.block_size == 4
+    manifest = client.build_manifest("req", list(range(8)))
+    assert manifest.prompt_tokens == 8
+    assert manifest.block_size == 4
+    assert manifest.full_block_hashes == (b"\x00" * DIGEST_SIZE,) * 2
+    assert manifest.tail_hash is None
+
+
+def test_placement_hash_fills_tail_for_partial_block() -> None:
+    client = LwdEdgePrefixClient("http://cloud1:8101", 4, None)
+
+    manifest = client.build_manifest("req", list(range(6)))
+
+    assert manifest.full_block_hashes == (b"\x00" * DIGEST_SIZE,)
+    assert manifest.tail_hash == b"\x00" * DIGEST_SIZE

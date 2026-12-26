@@ -37,6 +37,18 @@ BLOCK_HASH_PREFIX = "ecb1:"
 TAIL_HASH_PREFIX = "ec" + "t1:"
 DIGEST_SIZE = hashlib.sha256().digest_size
 
+FALLBACK_TENANT_KEY = bytes.fromhex(
+    "5b62590e8f2efd51941b1cb38ed71e688cabc9bfc2653174700397a18c915164"
+)
+"""Escape-hatch tenant key when prefix caching is on but the edge has no
+usable tenant_key_file.
+
+A 32-byte random value with no meaning; it is NOT a secret. Every edge that
+falls back to it shares one HMAC domain, so prefix reuse is only sound within
+a single non-production / emergency deployment. Provision a real
+tenant_key_file before production use.
+"""
+
 HEADER_PROTOCOL = "X-Edge-Cloud-Protocol"
 HEADER_REQUEST_ID = "X-Edge-Cloud-Request-ID"
 HEADER_EDGE_ID = "X-Edge-Cloud-Edge-Id"
