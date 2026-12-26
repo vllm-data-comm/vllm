@@ -44,7 +44,6 @@ def _connection(edge_id: int, cloud_id: int, dp_idx: int) -> SimpleNamespace:
     return SimpleNamespace(
         connection_id=LwdConnectionId(edge_id, cloud_id, dp_idx),
         cloud=SimpleNamespace(
-            coord_url=f"http://cloud{cloud_id}:{8100 + dp_idx}",
             coord_port=8100 + dp_idx,
             addr=f"cloud{cloud_id}",
         ),
@@ -201,16 +200,14 @@ def _multi_cloud_config(edge_id: int) -> SimpleNamespace:
     return config
 
 
-def test_direct_manager_probes_listen_host_not_member_dp_addr() -> None:
-    config = _config(False)
-    for connection in config.lwd_config.connections:
-        connection.cloud.coord_url = f"http://172.20.0.10:{connection.cloud.coord_port}"
-
-    manager = LwdEdgeProbeManager(config, lambda: None)
+def test_direct_manager_probes_each_dp_addr_and_coord_port() -> None:
+    """The probe target is the cloud DP's own ``addr:coord_port`` — the
+    same endpoint that serves member HTTP — taken from the config."""
+    manager = LwdEdgeProbeManager(_config(False), lambda: None)
     try:
         assert set(manager._targets.values()) == {
-            "http://172.20.0.10:8100",
-            "http://172.20.0.10:8101",
+            "http://cloud0:8100",
+            "http://cloud0:8101",
         }
     finally:
         manager.close()

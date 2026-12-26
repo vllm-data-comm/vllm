@@ -131,7 +131,7 @@ def test_single_edge_lwd_cluster_is_the_degenerate_full_mesh_form() -> None:
         connect_timeout=5.0,
     )
     raw["clouds"][0]["coordination"]["listen_host"] = "16.32.2.2"
-    raw["clouds"][0]["dp"][0].update(coord_port=9133, coord_url="http://16.32.2.2:9133")
+    raw["clouds"][0]["dp"][0].update(coord_port=9133)
     topology = LwdTopology.from_dict(raw)
     assert topology.deployment.scene == "lwd_cluster"
     (connection,) = topology.connections("edge", 0)
@@ -648,19 +648,13 @@ def test_explicit_links_keep_strict_validation(links: list, match: str) -> None:
         LwdTopology.from_dict(raw)
 
 
-def test_coord_url_is_resolved_from_listen_host_for_every_connection() -> None:
+def test_retired_dp_coord_url_is_rejected() -> None:
+    """The advertised coordination URL is retired: the cloud serves member
+    HTTP and direct probe/activate on ``dp.addr:coord_port`` only."""
     raw = cloud_reuse()
-    expected_digest = LwdTopology.from_dict(raw).digest
-    for cloud in raw["clouds"]:
-        cloud["coordination"]["listen_host"] = "172.20.0.10"
-        for dp in cloud["dp"]:
-            del dp["coord_url"]
-    topology = LwdTopology.from_dict(raw)
-    assert topology.digest != expected_digest
-    for connection in topology.connections("edge", 0):
-        cloud = connection.cloud
-        assert cloud.coord_url == f"http://172.20.0.10:{cloud.coord_port}"
-        assert cloud.coord_port == 8100 + cloud.dp_idx
+    raw["clouds"][0]["dp"][0]["coord_url"] = "http://10.1.0.1:8100"
+    with pytest.raises(ValueError, match="coord_url"):
+        LwdTopology.from_dict(raw)
 
 
 def test_explicit_gateway_uses_complete_url_and_shared_topology_mode() -> None:
@@ -686,7 +680,7 @@ def test_disabled_or_omitted_gateway_keeps_direct_configuration() -> None:
     assert not LwdTopology.from_dict(omitted).gateway.enabled
     parsed = LwdTopology.from_dict(disabled)
     assert not parsed.gateway.enabled
-    assert parsed.clouds[0].dp[0].coord_url == "http://10.1.0.1:8100"
+    assert parsed.clouds[0].dp[0].coord_port == 8100
 
 
 def test_enabled_gateway_requires_coordination_on_every_instance() -> None:
@@ -760,70 +754,26 @@ def test_coordination_source_ip_syntax() -> None:
         LwdTopology.from_dict(raw)
 
 
-def test_explicit_gateway_coord_url_and_ipv6_listen_host_resolution() -> None:
+def test_cloud_dp_accepts_ipv6_addr_and_listen_host() -> None:
     raw = topology_payload("s1_pair_1dp.yaml")
     dp = raw["clouds"][0]["dp"][0]
-    dp["coord_url"] = "https://gateway.example.com:443"
-    topology = LwdTopology.from_dict(raw)
-    assert topology.clouds[0].dp[0].coord_url == "https://gateway.example.com:443"
-    assert topology.clouds[0].dp[0].coord_port == 8100
-
     dp["addr"] = "2001:db8::1"
     dp["ctrl_port"] = 5550
     dp["coord_port"] = 8100
-    del dp["coord_url"]
     raw["clouds"][0]["coordination"] = {
         "enabled": True,
         "listen_host": "2001:db8::2",
     }
     topology = LwdTopology.from_dict(raw)
     resolved_dp = topology.clouds[0].dp[0]
-    assert resolved_dp.coord_url == "http://[2001:db8::2]:8100"
-
-
-def test_gateway_coord_url_can_be_shared_by_all_dps() -> None:
-    raw = topology_payload("s4_lwd_cluster_2dp.yaml")
-    for cloud in raw["clouds"]:
-        for dp in cloud["dp"]:
-            dp["coord_url"] = "https://gateway.example.com:443"
-    topology = LwdTopology.from_dict(raw)
-    assert {dp.coord_url for cloud in topology.clouds for dp in cloud.dp} == {
-        "https://gateway.example.com:443"
-    }
-    assert [dp.coord_port for cloud in topology.clouds for dp in cloud.dp] == [
-        dp["coord_port"] for cloud in raw["clouds"] for dp in cloud["dp"]
-    ]
-
-
-@pytest.mark.parametrize(
-    "url,match",
-    [
-        ("ftp://10.1.0.1:8100", "HTTP"),
-        ("http://0.0.0.0:8100", "routable"),
-        ("http://bad host:8100", "whitespace"),
-        ("http://10.1.0.1", "explicit port"),
-        ("http://10.1.0.1:0", "explicit port"),
-    ],
-)
-def test_coord_url_rejects_invalid_endpoint(url: str, match: str) -> None:
-    raw = topology_payload("s1_pair_1dp.yaml")
-    raw["clouds"][0]["dp"][0]["coord_url"] = url
-    with pytest.raises(ValueError, match=match):
-        LwdTopology.from_dict(raw)
-
-
-def test_coord_url_requires_coord_port() -> None:
-    raw = topology_payload("s1_pair_1dp.yaml")
-    del raw["clouds"][0]["dp"][0]["coord_port"]
-    with pytest.raises(ValueError, match="coord_url requires coord_port"):
-        LwdTopology.from_dict(raw)
+    assert resolved_dp.addr == "2001:db8::1"
+    assert resolved_dp.coord_port == 8100
 
 
 def test_enabled_cloud_requires_coord_port_on_every_dp() -> None:
     raw = cloud_reuse()
     dp = raw["clouds"][0]["dp"][1]
     del dp["coord_port"]
-    del dp["coord_url"]
     with pytest.raises(ValueError, match="enabled cloud coordination"):
         LwdTopology.from_dict(raw)
 
@@ -836,7 +786,6 @@ def test_enabled_edge_requires_complete_linked_cloud_endpoints() -> None:
     }
     dp = raw["clouds"][0]["dp"][0]
     del dp["coord_port"]
-    del dp["coord_url"]
     with pytest.raises(ValueError, match="enabled edge coordination"):
         LwdTopology.from_dict(raw)
 
@@ -848,7 +797,7 @@ def test_retired_instance_coordination_fields_are_rejected(field: str) -> None:
     if field == "control_url_map":
         value = {0: "http://10.1.0.1:8100"}
     raw["edges"][0]["coordination"][field] = value
-    with pytest.raises(ValueError, match="coord_port/coord_url"):
+    with pytest.raises(ValueError, match="coord_port instead"):
         LwdTopology.from_dict(raw)
 
 
@@ -862,8 +811,6 @@ def test_coord_port_collisions_are_rejected(conflict: str) -> None:
         first["coord_port"] = first["ctrl_port"]
     else:
         second["coord_port"] = first["ctrl_port"]
-    for dp in (first, second):
-        dp["coord_url"] = f"http://{dp['addr']}:{dp['coord_port']}"
     match = "different coord_port" if conflict == "coord" else "coord_port conflicts"
     with pytest.raises(ValueError, match=match):
         LwdTopology.from_dict(raw)
@@ -873,7 +820,6 @@ def test_coord_port_cannot_collide_with_host_data_port() -> None:
     raw = host_payload("s1_pair_1dp.yaml")
     dp = raw["clouds"][0]["dp"][0]
     dp["coord_port"] = dp["data_port"]
-    dp["coord_url"] = f"http://{dp['addr']}:{dp['coord_port']}"
     with pytest.raises(ValueError, match="coord_port conflicts with data_port"):
         LwdTopology.from_dict(raw)
 
