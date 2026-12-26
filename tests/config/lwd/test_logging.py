@@ -67,7 +67,6 @@ def test_log_contains_complete_selected_config_without_reading_key_contents(
         (1, 0),
     ]
     assert topology["clouds"][0]["dp"][0]["coord_port"] == 8100
-    assert topology["clouds"][0]["dp"][0]["coord_url"] == "http://10.1.0.1:8100"
     parsed = actual["coordination"]
     assert all(parsed[name] == value for name, value in coordination.items())
     assert set(parsed) == {

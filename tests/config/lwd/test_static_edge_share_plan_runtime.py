@@ -73,14 +73,13 @@ def _prepare(descriptor, *, edge_name: str = "edge-0"):
     )
 
 
-def test_coord_endpoint_prefers_explicit_coord_url() -> None:
+def test_coord_endpoint_is_the_cloud_dp_addr_and_coord_port() -> None:
     raw = edge_share_attach_payload()
-    raw["clouds"][0]["dp"][0]["coord_url"] = "http://cloud-0.example.test:18000"
     topology = LwdTopology.from_dict(raw)
     cloud = topology.instance("cloud", 0)
     assert lwd_static_plan.lwd_static_plan_coord_endpoint(cloud.dp[0]) == (
-        "cloud-0.example.test",
-        18000,
+        "10.1.0.1",
+        8100,
     )
 
 

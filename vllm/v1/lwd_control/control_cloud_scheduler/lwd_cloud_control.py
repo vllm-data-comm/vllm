@@ -846,9 +846,6 @@ def _dynamic_cloud(vllm_config: Any, *, dp: Any | None = None) -> tuple[Any, Any
                 item.addr,
                 item.ctrl_port,
                 item.data_port,
-                coord_url=(
-                    None if static_plan or topology.gateway.enabled else item.coord_url
-                ),
             )
             for item in cloud_dps
         ),

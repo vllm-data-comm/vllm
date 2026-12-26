@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ast
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -128,7 +127,7 @@ def _command() -> Any:
     )
 
 
-def test_connection_keeps_member_and_probe_addresses_on_separate_planes(
+def test_connection_takes_addr_and_coord_port_from_the_descriptor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name in ("vllm", "vllm.config"):
@@ -139,8 +138,6 @@ def test_connection_keeps_member_and_probe_addresses_on_separate_planes(
         sys.modules, "vllm.config.lwd", sys.modules["lwd_config_under_test"]
     )
     desc = descriptor()
-    endpoint = replace(desc.dp[0], coord_url="http://172.20.0.10:18000")
-    desc = replace(desc, dp=(endpoint, *desc.dp[1:]))
     command = lwd_edge_runtime.LwdEdgeCommand(
         "connect", desc, prepare(desc), desc.connection_keys("edge-a")[0]
     )
@@ -149,8 +146,9 @@ def test_connection_keeps_member_and_probe_addresses_on_separate_planes(
     connection = lwd_edge_runtime._lwd_make_connection(command)
 
     assert connection.cloud.addr == "10.30.0.23"
+    assert connection.cloud.ctrl_port == 18100
+    assert connection.cloud.data_port == 18200
     assert connection.cloud.coord_port == 18000
-    assert connection.cloud.coord_url == "http://172.20.0.10:18000"
 
 
 def test_engine_adapter_requires_exactly_one_endpoint_worker() -> None:

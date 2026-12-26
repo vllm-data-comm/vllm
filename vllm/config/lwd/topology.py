@@ -62,8 +62,7 @@ def _reject_legacy_coordination_fields(raw: Any) -> Any:
         if retired:
             names = ", ".join(sorted(retired))
             raise ValueError(
-                f"[LWD] {names} are retired; configure cloud DP "
-                "coord_port/coord_url instead"
+                f"[LWD] {names} are retired; configure cloud DP coord_port instead"
             )
     return raw
 
@@ -80,30 +79,6 @@ def _validate_source_ip(value: str | None) -> str | None:
     if address.is_unspecified or address.is_multicast:
         raise ValueError("[LWD] coordination.source_ip must be a unicast endpoint IP")
     return value
-
-
-def _validate_coord_url(value: str, coord_port: int | None) -> None:
-    if any(char.isspace() for char in value):
-        raise ValueError("[LWD] coord_url must not contain whitespace")
-    try:
-        url = urlsplit(value)
-        port = url.port
-    except ValueError as exc:
-        raise ValueError(f"[LWD] invalid coord_url: {exc}") from exc
-    if url.scheme not in ("http", "https") or not url.hostname:
-        raise ValueError("[LWD] coord_url must be an HTTP(S) endpoint with a host")
-    try:
-        address = ip_address(url.hostname)
-    except ValueError:
-        # DNS names are supported for NAT, proxies and external gateways.
-        pass
-    else:
-        if address.is_unspecified or address.is_multicast:
-            raise ValueError("[LWD] coord_url host must be a routable endpoint")
-    if coord_port is None:
-        raise ValueError("[LWD] coord_url requires coord_port on the same DP")
-    if port is None or port < 1:
-        raise ValueError("[LWD] coord_url must include a valid explicit port")
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -438,10 +413,9 @@ class LwdDP:
     ctrl_port: LwdPort | None = None
     data_port: LwdPort | None = None
     coord_port: LwdPort | None = None
-    coord_url: LwdString | None = None
-    """Explicit advertised HTTP coordination endpoint for DNS, NAT and gateways
-    whose external port differs from coord_port. When omitted, direct probe and
-    activate resolve the cloud coordination listen_host instead of dp.addr."""
+    """Coordination HTTP listener of this DP: the cloud serves member HTTP and
+    direct probe/activate on ``addr:coord_port``; every DP of an instance
+    listens on its own port."""
     peer_state_port: LwdPort | None = None
     """Base watchdog state port; required on edges for peer collection."""
     gloo_fixport_base: LwdPort | None = None
@@ -453,28 +427,6 @@ class LwdDP:
     gloo_fixport_span: Annotated[int, Field(strict=True, ge=1, le=65535)] | None = None
     """Size of this DP's gloo fixport band; defaults to this DP's rank
     count (one WORLD listener per worker process)."""
-
-    @model_validator(mode="after")
-    def normalize_coord_url(self) -> "LwdDP":
-        if self.coord_url is not None:
-            _validate_coord_url(self.coord_url, self.coord_port)
-        return self
-
-
-def lwd_coordination_url(dp: LwdDP, coordination: LwdCoordination | None) -> str | None:
-    if dp.coord_url is not None:
-        return dp.coord_url
-    if dp.coord_port is None:
-        return None
-    listen_host = coordination.listen_host if coordination is not None else "0.0.0.0"
-    address = ip_address(listen_host)
-    if address.is_unspecified or address.is_multicast:
-        raise ValueError(
-            "[LWD] direct coordination requires a concrete listen_host "
-            "or an explicit coord_url"
-        )
-    host = f"[{address}]" if address.version == 6 else str(address)
-    return f"http://{host}:{dp.coord_port}"
 
 
 def parse_endpoint(value: str, flag: str) -> tuple[str, int]:
@@ -674,25 +626,9 @@ class LwdTopology:
                     for cloud in topology.clouds
                 ),
             )
-        topology._resolve_coordination_urls()
         topology.validate_layout()
         topology._refresh_digests()
         return topology
-
-    def _resolve_coordination_urls(self) -> None:
-        if self.gateway.enabled:
-            return
-        instances = [(cloud.dp, cloud.coordination) for cloud in self.clouds]
-        if self.dynamic_membership:
-            instances.append((self.dp or (), self.coordination))
-        for dps, coordination in instances:
-            if coordination is None or not coordination.enabled:
-                continue
-            for dp in dps:
-                if dp.coord_url is None and dp.coord_port is not None:
-                    object.__setattr__(
-                        dp, "coord_url", lwd_coordination_url(dp, coordination)
-                    )
 
     def _refresh_digests(self) -> None:
         canonical = asdict(self)
@@ -1497,8 +1433,8 @@ def _relaxed_edge_snapshot(
     snapshot: dict[str, Any], added_clouds: set[int]
 ) -> dict[str, Any]:
     """R2 no-op on this schema: an existing EDGE never needs an edit when
-    clouds are added, because a new cloud's coordination URL lives in the
-    cloud's own instance block (``LwdDP.coord_url``), not in the edge's
+    clouds are added, because a new cloud's coordination port lives in the
+    cloud's own instance block (``LwdDP.coord_port``), not in the edge's
     coordination. The old-branch exemption (growing an edge's
     ``coordination.control_url_map``) targeted a field this schema retired
     — ``LwdCoordination.reject_legacy_fields`` rejects it outright — so R2
@@ -1528,8 +1464,8 @@ def diff_topology(
       coordination block included — which also pins every realized
       connection and rules out shrink (scale-in keeps its existing
       kill + liveness semantics). No exemption is needed on this
-      schema: a new cloud's coordination URL lives in the cloud's own
-      ``LwdDP.coord_url`` block, so adding a cloud requires no edit to
+      schema: a new cloud's coordination port lives in the cloud's own
+      ``LwdDP.coord_port`` field, so adding a cloud requires no edit to
       any existing instance (the old-branch ``control_url_map``
       exemption targeted a field this schema retired);
     * R3 links are addition-only: a swap of realized links is a change;

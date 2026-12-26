@@ -115,9 +115,9 @@ class LwdEdgeProbeManager:
         for connection in vllm_config.lwd_config.initial_connections:
             connection_id = connection.connection_id
             cloud = connection.cloud
-            url = cloud.coord_url
-            if url is not None:
-                self._targets[connection_id] = url.rstrip("/")
+            if cloud.coord_port is not None:
+                url = f"http://{cloud.addr}:{cloud.coord_port}"
+                self._targets[connection_id] = url
         self._health = LwdCloudHealthTracker(
             tuple((target.cloud_id, target.dp_idx) for target in self._targets),
             edge_id=lwd_instance_identity(vllm_config.lwd_config, 0),

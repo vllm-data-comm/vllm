@@ -9,7 +9,6 @@ import json
 from dataclasses import asdict, dataclass
 from ipaddress import ip_address
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
 import regex as re
 
@@ -110,7 +109,6 @@ class LwdDPEndpoint:
     addr: str
     ctrl_port: int
     data_port: int
-    coord_url: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.dp_idx) is not int or self.dp_idx < 0:
@@ -118,21 +116,9 @@ class LwdDPEndpoint:
         _string(self.addr, "dp.addr")
         _port(self.ctrl_port)
         _port(self.data_port)
-        if self.coord_url is not None:
-            _string(self.coord_url, "dp.coord_url")
-            url = urlsplit(self.coord_url)
-            if (
-                url.scheme not in ("http", "https")
-                or not url.hostname
-                or url.port is None
-            ):
-                raise ValueError("[LWD] dp.coord_url must be an HTTP(S) endpoint")
 
     def to_dict(self) -> dict[str, Any]:
-        result = asdict(self)
-        if self.coord_url is None:
-            result.pop("coord_url")
-        return result
+        return asdict(self)
 
 
 @dataclass(frozen=True)
