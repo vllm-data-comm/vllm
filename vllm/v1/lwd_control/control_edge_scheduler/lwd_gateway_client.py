@@ -53,12 +53,14 @@ class LwdGatewayClient(LwdEdgePrefixClient):
         edge_id: int | str,
         model: str,
         multimodal: bool = False,
+        api_key: str | None = None,
     ) -> tuple[dict[str, str], dict[str, Any]]:
         headers, body = self.build_control_request(
             manifest,
             edge_id=edge_id,
             model=model,
             multimodal=multimodal,
+            api_key=api_key,
         )
         headers["Accept"] = "text/event-stream"
         return headers, body
@@ -74,6 +76,7 @@ class LwdGatewayClient(LwdEdgePrefixClient):
         manifest: LwdPrefixManifest | None = None,
         media_items: Sequence[Any] = (),
         max_tokens: int | None = None,
+        api_key: str | None = None,
     ) -> LwdGatewayActivation:
         """Return only after the startup content identifies the serving DP."""
         if manifest is None:
@@ -84,6 +87,7 @@ class LwdGatewayClient(LwdEdgePrefixClient):
             edge_id=edge_id,
             model=model,
             multimodal=multimodal,
+            api_key=api_key,
         )
         headers[HEADER_USAGE_EXECUTION_TIMEOUT_MS] = str(
             self._usage_execution_timeout_ms(max_tokens)
