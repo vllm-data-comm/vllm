@@ -61,10 +61,7 @@ def _instance(
         if port_base is not None:
             item["ctrl_port"] = port_base + index
         if coord_port_base is not None:
-            coord_port = coord_port_base + index
-            item["coord_port"] = coord_port
-            host = f"[{address}]" if ":" in address else address
-            item["coord_url"] = f"http://{host}:{coord_port}"
+            item["coord_port"] = coord_port_base + index
         dps.append(item)
     return {"id": identity, "dp": dps}
 

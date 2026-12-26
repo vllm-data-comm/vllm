@@ -114,7 +114,7 @@ def gateway_control_module(monkeypatch: pytest.MonkeyPatch, control_module: Any)
     return module
 
 
-def test_scan_direct_descriptor_separates_member_and_probe_addresses(
+def test_scan_direct_descriptor_advertises_dp_addr_and_coord_port(
     control_module: Any,
 ) -> None:
     from types import SimpleNamespace as NS
@@ -135,11 +135,16 @@ def test_scan_direct_descriptor_separates_member_and_probe_addresses(
         )
     )
 
+    # The descriptor carries no per-DP probe URL: the edge derives member
+    # HTTP and direct probe/activate from addr:coord_port, and listen_host
+    # stays a cloud-local bind address.
     assert cloud.descriptor.coord_addr == "10.30.0.23"
-    assert [endpoint.coord_url for endpoint in cloud.descriptor.dp] == [
-        "http://172.20.0.10:18000",
-        "http://172.20.0.10:18000",
+    assert cloud.descriptor.coord_port == 18000
+    assert [endpoint.addr for endpoint in cloud.descriptor.dp] == [
+        "10.30.0.23",
+        "10.30.0.24",
     ]
+    assert "coord_url" not in cloud.descriptor.dp[0].to_dict()
 
 
 def test_scan_gateway_cloud_keeps_full_cloud_membership(
@@ -165,7 +170,6 @@ def test_scan_gateway_cloud_keeps_full_cloud_membership(
 
     assert [endpoint.dp_idx for endpoint in cloud.descriptor.dp] == [0, 1]
     assert cloud.descriptor.cloud_dp_size is None
-    assert [endpoint.coord_url for endpoint in cloud.descriptor.dp] == [None, None]
     with pytest.raises(membership.LwdMembershipError, match="NOT_READY"):
         cloud.describe()
     startup.mark_dp_ready(0)
