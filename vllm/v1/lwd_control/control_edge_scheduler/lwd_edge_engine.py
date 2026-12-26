@@ -775,14 +775,10 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
         control = getattr(self, "_lwd_prefix_control", None)
         if control is not None:
             control.shutdown()
-        # Reached after a failed assembly too, before the manager or clients exist.
+        # Reached after a failed assembly too, before the manager exists.
         manager = getattr(self, "_lwd_probe_manager", None)
         if manager is not None:
             manager.close()
-        # Snapshot: a late adoption on the IO thread can add a client
-        # while shutdown iterates.
-        for client in tuple(getattr(self, "_lwd_coord_clients", {}).values()):
-            client.shutdown()
         mixed = getattr(self, "_lwd_mixed", None)
         if mixed is not None:
             mixed.close()
@@ -1620,9 +1616,6 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
             if use_mixed:
                 assert mixed is not None
                 planned = mixed.prepare(request, dp_idx)
-            client = self._lwd_coord_clients.get(dp_idx)
-            if client is not None:
-                client.send_first_req()
             if planned is None:
                 notified = self._lwd_notify_request(dp_idx, request)
             else:
