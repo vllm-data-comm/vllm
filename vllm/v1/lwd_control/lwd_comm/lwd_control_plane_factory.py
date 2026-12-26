@@ -33,6 +33,7 @@ def lwd_create_control_plane(
     dp_size: int,
     runner_kind: LwdRunnerKind = "v1",
     *,
+    config_hash: str,
     generation: str,
 ) -> LwdControlPlane:
     """Create, not start, the control plane of this engine's DP rank.
@@ -44,6 +45,9 @@ def lwd_create_control_plane(
             `ParallelConfig.data_parallel_size` to 1 before the engine is
             built, so read it before that.
         runner_kind: Model runner generation shared by the edge and cloud.
+        config_hash: sha256 of this engine's model `config.json`
+            (`lwd_model_config_hash`), advertised in every hello/accept
+            so the peer can refuse a different model.
         generation: This engine process's per-start generation -- the
             edge's `session_id`, the cloud's `boot_id` -- an engine
             instance attribute wired in explicitly. It is never parsed
@@ -64,10 +68,14 @@ def lwd_create_control_plane(
     _lwd_validate_dp(lwd_config, dp_rank, dp_size)
     if lwd_config.role == "cloud":
         return LwdCloudControlPlane(
-            _lwd_cloud_spec(lwd_config, dp_rank, dp_size, runner_kind, generation)
+            _lwd_cloud_spec(
+                lwd_config, dp_rank, dp_size, runner_kind, config_hash, generation
+            )
         )
     return LwdEdgeControlPlane(
-        _lwd_edge_spec(lwd_config, dp_rank, dp_size, runner_kind, generation)
+        _lwd_edge_spec(
+            lwd_config, dp_rank, dp_size, runner_kind, config_hash, generation
+        )
     )
 
 
@@ -120,6 +128,7 @@ def _lwd_cloud_spec(
     dp_rank: int,
     dp_size: int,
     runner_kind: LwdRunnerKind,
+    config_hash: str,
     generation: str,
 ) -> LwdCloudControlPlaneSpec:
     local = lwd_config.local_dp(dp_rank)
@@ -148,6 +157,7 @@ def _lwd_cloud_spec(
         boot_id=generation,
         runner_kind=runner_kind,
         mixed_structured_output=lwd_config.topology.feature_ctrl.mixed_structured_output,
+        config_hash=config_hash,
     )
 
 
@@ -156,6 +166,7 @@ def _lwd_edge_spec(
     dp_rank: int,
     dp_size: int,
     runner_kind: LwdRunnerKind,
+    config_hash: str,
     generation: str,
 ) -> LwdEdgeControlPlaneSpec:
     """Endpoints of the cloud DP ranks this edge engine connects to.
@@ -195,6 +206,7 @@ def _lwd_edge_spec(
         config=lwd_config.topology.control_plane,
         runner_kind=runner_kind,
         mixed_structured_output=lwd_config.topology.feature_ctrl.mixed_structured_output,
+        config_hash=config_hash,
         ctrl_tos=lwd_ctrl_tos(lwd_config),
         # This edge engine process's generation, wired in by the engine
         # (a fresh value per start) and carried in every hello.

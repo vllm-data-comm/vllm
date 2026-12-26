@@ -138,6 +138,9 @@ class LwdControlPlaneSpec:
     config: LwdControlPlaneConfig = field(default_factory=LwdControlPlaneConfig)
     runner_kind: LwdRunnerKind = "v1"
     mixed_structured_output: bool = False
+    config_hash: str = ""
+    """sha256 of this engine's model config.json, advertised in every
+    hello/accept so both sides can refuse a different model."""
     ctrl_tos: int | None = None
     """IP TOS byte of this plane's control links, derived from the
     topology's ``qos.ctrl_plane.dscp`` (``dscp << 2``) when the spec is
@@ -757,6 +760,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
                     session_id=self._session_id,
                     runner_kind=spec.runner_kind,
                     mixed_structured_output=spec.mixed_structured_output,
+                    config_hash=spec.config_hash,
                 ),
                 spec.config.hello_retry_interval_s,
                 spec.runner_kind,
@@ -901,6 +905,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
                 session_id=session_id,
                 runner_kind=self.spec.runner_kind,
                 mixed_structured_output=self.spec.mixed_structured_output,
+                config_hash=self.spec.config_hash,
             )
         return LwdLinkHello(
             link_version=LWD_DYNAMIC_LINK_PROTOCOL_VERSION,
@@ -910,6 +915,7 @@ class LwdEdgeControlPlane(LwdControlPlane):
             dp_size=pending.cloud_dp_size,
             session_id=session_id,
             runner_kind=self.spec.runner_kind,
+            config_hash=self.spec.config_hash,
             cloud_name=registration.cloud_name,
             edge_boot_id=registration.edge_boot_id,
             cloud_boot_id=registration.cloud_boot_id,
@@ -1192,6 +1198,7 @@ class LwdCloudControlPlane(LwdControlPlane):
             spec.expected_edge_ids,
             spec.runner_kind,
             spec.mixed_structured_output,
+            spec.config_hash,
         )
 
     def allow_edge(self, edge_id: int) -> None:
