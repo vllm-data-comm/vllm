@@ -132,6 +132,29 @@ class _Client:
         assert kwargs["dp_idx"] == self.target.dp_idx
 
 
+class _PlacementOnlyClient(_Client):
+    """Client stub pinning the placement-only path: the real client carries no
+    hasher in this mode, so ``build_manifest`` must never be called and every
+    manifest handed to ``activate`` must carry ``placement_only``."""
+
+    def __init__(self, target: LwdConnectionId, calls, activity) -> None:
+        super().__init__(target, calls, activity)
+        self.build_calls: list[str] = []
+        self.activated_manifests: list[LwdPrefixManifest] = []
+
+    def build_manifest(
+        self, request_id: str, prompt_token_ids: list[int], media_items: tuple
+    ) -> LwdPrefixManifest:
+        self.build_calls.append(request_id)
+        return super().build_manifest(request_id, prompt_token_ids, media_items)
+
+    async def activate(
+        self, _session: object, _request_id: str, _prompt: list[int], **kwargs
+    ):
+        self.activated_manifests.append(kwargs["manifest"])
+        await super().activate(_session, _request_id, _prompt, **kwargs)
+
+
 def _drain(manager: LwdEdgeProbeManager, activated: bool = False):
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
@@ -173,6 +196,40 @@ def test_submit_fans_out_only_for_prefix_and_activates_winner(
         assert activated.probe_nonce == completion.probe_nonce
         manager.mark_admitted("req", activated.probe_nonce)
         assert not manager._inflight
+    finally:
+        manager.close()
+
+
+def test_placement_only_submit_and_activate_skips_hasher() -> None:
+    """placement_only edges have no tenant key, hence no hasher: neither the
+    probe nor the activate step may build a manifest through ``build_manifest``,
+    and the activate step must carry a ``placement_only`` manifest."""
+    config = _config(False)
+    config.lwd_config.coordination.placement_only = True
+    manager = LwdEdgeProbeManager(config, lambda: None)
+    calls: list[tuple[int, int]] = []
+    activity = {"active": 0, "max_active": 0}
+    clients = {
+        target: _PlacementOnlyClient(target, calls, activity)
+        for target in manager._targets
+    }
+    manager._client = lambda target, _block_size: clients[target]
+    try:
+        assert manager.submit(_request()) is LwdProbeSubmission.SUBMITTED
+        completion = _drain(manager)
+        assert len(completion.candidates) == 1
+        winner = completion.candidates[0]
+        assert manager.activate(completion, winner.connection_id, winner)
+        activated = _drain(manager, activated=True)
+        assert activated.connection_id == winner.connection_id
+        manager.mark_admitted("req", activated.probe_nonce)
+        assert not manager._inflight
+        assert all(not client.build_calls for client in clients.values())
+        assert all(
+            manifest.placement_only
+            for client in clients.values()
+            for manifest in client.activated_manifests
+        )
     finally:
         manager.close()
 

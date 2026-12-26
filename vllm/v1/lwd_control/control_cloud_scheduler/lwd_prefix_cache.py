@@ -357,11 +357,11 @@ class LwdProbeQueryAdapter:
     def _query(self, manifest: LwdPrefixManifest) -> LwdProbeResult:
         from vllm.v1.lwd_control.lwd_comm.lwd_prefix import LwdProbeResult
 
-        if not self._prefix_caching:
-            # Placement-only probe: the cloud runs no prefix cache, so the
-            # coordinator can only answer "zero hit". The edge has no way to
-            # know this cloud's hash granularity (prefix hashing is disabled
-            # on both sides), so the block-size contract below must not gate
+        if not self._prefix_caching or manifest.placement_only:
+            # Placement-only probe: the cloud runs no prefix cache, or the edge
+            # sent a placement-only manifest (no block hashes). Either way the
+            # coordinator answers "zero hit", and the edge has no way to know
+            # this cloud's hash granularity, so the block-size contract must not gate
             # the reply: enforcing it turns every probe into a 503 and drops
             # the placement/health signal. Echo the manifest granularity so
             # the edge neither learns a size it cannot hash with nor rebuilds

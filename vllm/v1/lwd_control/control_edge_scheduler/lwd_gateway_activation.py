@@ -25,7 +25,11 @@ from vllm.v1.lwd_control.control_edge_scheduler.lwd_probe_runtime import (
 )
 from vllm.v1.lwd_control.lwd_comm.lwd_id_adapter import lwd_instance_identity
 from vllm.v1.lwd_control.lwd_comm.lwd_messages import LWD_SAMPLING_DEFAULTS
-from vllm.v1.lwd_control.lwd_comm.lwd_prefix import PROBE_HEADROOM_S, LwdProbeResult
+from vllm.v1.lwd_control.lwd_comm.lwd_prefix import (
+    PROBE_HEADROOM_S,
+    LwdPrefixManifest,
+    LwdProbeResult,
+)
 from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import validate_source_ip
 
 
@@ -111,10 +115,11 @@ class LwdGatewayActivationManager:
             return client
         lwd_config = self._vllm_config.lwd_config
         coordination = lwd_config.coordination
+        tenant_key = None if coordination.placement_only else self._key()
         client = LwdGatewayClient(
             url,
             block_size,
-            self._key(),
+            tenant_key,
             consumer_id=coordination.consumer_id,
             connect_timeout=lwd_config.topology.gateway.connect_timeout,
             processor_fingerprint=self._processor_fingerprint,
@@ -260,11 +265,21 @@ class LwdGatewayActivationManager:
             session = await runtime.ensure_session()
             block_size = self._block_size()
             client = self._client(url, block_size)
-            manifest = client.build_manifest(
-                request.request_id,
-                list(request.prompt_token_ids),
-                media_items=media_items,
-            )
+            if placement_only:
+                manifest = LwdPrefixManifest(
+                    request_id=request.request_id,
+                    prompt_tokens=len(request.prompt_token_ids),
+                    block_size=block_size,
+                    full_block_hashes=(),
+                    tail_hash=None,
+                    placement_only=True,
+                )
+            else:
+                manifest = client.build_manifest(
+                    request.request_id,
+                    list(request.prompt_token_ids),
+                    media_items=media_items,
+                )
             activation = await client.activate_gateway(
                 session,
                 request.request_id,

@@ -67,7 +67,7 @@ class LwdEdgePrefixClient:
         self,
         control_url: str,
         block_size: int,
-        tenant_key: bytes,
+        tenant_key: bytes | None,
         consumer_id: str | None = None,
         connect_timeout: float = 10.0,
         processor_fingerprint: bytes | None = None,
@@ -78,7 +78,12 @@ class LwdEdgePrefixClient:
         if probe_timeout <= 0:
             raise ValueError("probe_timeout must be positive")
         self._control_url = control_url
-        self._hasher = LwdPrefixHasher(tenant_key, block_size, processor_fingerprint)
+        self._block_size = block_size
+        self._hasher = (
+            LwdPrefixHasher(tenant_key, block_size, processor_fingerprint)
+            if tenant_key is not None
+            else None
+        )
         self._mm_abi_header: str | None = (
             mm_abi_header_value(processor_fingerprint)
             if processor_fingerprint is not None
@@ -103,7 +108,7 @@ class LwdEdgePrefixClient:
 
     @property
     def block_size(self) -> int:
-        return self._hasher.block_size
+        return self._block_size
 
     def build_manifest(
         self,
@@ -111,6 +116,8 @@ class LwdEdgePrefixClient:
         prompt_token_ids: list[int],
         media_items: Sequence[Any] = (),
     ) -> LwdPrefixManifest:
+        if self._hasher is None:
+            raise RuntimeError("prefix hasher unavailable in placement-only mode")
         return self._hasher.build_manifest(
             request_id, prompt_token_ids, media_items=media_items
         )
