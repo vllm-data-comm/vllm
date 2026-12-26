@@ -43,6 +43,7 @@ from vllm.v1.lwd_control.lwd_comm.lwd_messages import (
     LwdMessage,
     lwd_encode_message,
 )
+from vllm.v1.lwd_control.lwd_comm.lwd_model_config import lwd_model_config_hash
 from vllm.v1.lwd_observability import lwd_observability
 from vllm.v1.serial_utils import MsgpackDecoder
 
@@ -349,6 +350,7 @@ class LwdBaseEngineCore(EngineCoreProc):
             dp_rank,
             self._lwd_dp_size,
             runner_kind=runner_kind,
+            config_hash=lwd_model_config_hash(self.vllm_config.model_config.model),
             generation=generation,
         )
         self._lwd_control_plane = plane
