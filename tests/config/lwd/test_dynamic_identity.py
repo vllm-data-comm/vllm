@@ -292,28 +292,6 @@ def test_gateway_membership_is_sse_only_and_legacy_messages_remain_valid() -> No
     assert legacy.cloud_membership is None
 
 
-def test_direct_coordination_url_uses_listen_host_instead_of_dp_addr() -> None:
-    from lwd_config_under_test.topology import lwd_coordination_url
-
-    raw = local_payload("cloud")
-    raw["coordination"]["listen_host"] = "172.20.0.10"
-    topology = LwdTopology.from_dict(raw)
-    dp = topology.dp[0]
-    assert dp.coord_url == "http://172.20.0.10:18000"
-
-    explicit = replace(dp, coord_url="https://gateway.example.com:443")
-    assert lwd_coordination_url(explicit, topology.coordination) == (
-        "https://gateway.example.com:443"
-    )
-    unresolved = replace(dp, coord_url=None)
-    assert lwd_coordination_url(unresolved, topology.coordination) == (
-        "http://172.20.0.10:18000"
-    )
-    wildcard = replace(topology.coordination, listen_host="0.0.0.0")
-    with pytest.raises(ValueError, match="concrete listen_host"):
-        lwd_coordination_url(unresolved, wildcard)
-
-
 def test_dynamic_cloud_requires_coordination_for_discovery() -> None:
     raw = local_payload("cloud")
     raw["coordination"]["enabled"] = False

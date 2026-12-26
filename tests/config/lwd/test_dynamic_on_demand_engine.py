@@ -90,10 +90,7 @@ def test_on_demand_registration_does_not_require_a_direct_probe_url() -> None:
         topology=SimpleNamespace(on_demand_membership=True)
     )
     connection_id = LwdConnectionId("edge-a", "cloud-a", 3)
-    connection = SimpleNamespace(
-        connection_id=connection_id,
-        cloud=SimpleNamespace(coord_url=None),
-    )
+    connection = SimpleNamespace(connection_id=connection_id)
 
     engine._lwd_register_probe_cloud(connection)
 

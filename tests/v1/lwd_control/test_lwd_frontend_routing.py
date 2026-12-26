@@ -113,7 +113,6 @@ def _topology(
                         {
                             "data_port": 7000 + cloud_id,
                             "coord_port": 8100 + cloud_id,
-                            "coord_url": f"http://127.0.0.1:{8100 + cloud_id}",
                         }
                         if host_comm
                         else {"coord_port": 8100 + cloud_id}

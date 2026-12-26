@@ -11,7 +11,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from vllm.lwd_logger import lwd_logger
 from vllm.v1.lwd_control.lwd_comm.lwd_source_addr import (
@@ -58,13 +57,10 @@ def _lwd_make_connection(command: LwdEdgeCommand) -> LwdDPConnection:
         ctrl_port=endpoint.ctrl_port,
         data_port=endpoint.data_port,
         coord_port=(
-            urlsplit(endpoint.coord_url).port
-            if endpoint.coord_url is not None
-            else command.descriptor.coord_port
+            command.descriptor.coord_port
             if key.dp_idx == 0 or command.descriptor.cloud_dp_size is not None
             else None
         ),
-        coord_url=endpoint.coord_url,
     )
     return LwdDPConnection(
         LwdConnectionId(key.edge_name, key.cloud_name, key.dp_idx), command.edge, cloud

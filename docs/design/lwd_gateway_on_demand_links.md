@@ -180,7 +180,7 @@ LwdConnectionKey(edge_name, cloud_name, dp_idx)
 
 规则：
 
-- 按需模式下 `cloud_membership` 必填。边使用外层 `cloud_name=cloud_id`、`dp_idx=engine_index`，加上述 8 个字段和派生的 `coord_addr=dp_addr`、`protocol_version=1`，构造只含选中 DP 的 `LwdCloudDescriptor`；`coord_url` 不下发，gateway 按需请求不消费该字段。
+- 按需模式下 `cloud_membership` 必填。边使用外层 `cloud_name=cloud_id`、`dp_idx=engine_index`，加上述 8 个字段和派生的 `coord_addr=dp_addr`、`protocol_version=1`，构造只含选中 DP 的 `LwdCloudDescriptor`；endpoint 只携带 `dp_idx/dp_addr/ctrl_port/data_port`，按需请求不消费其他字段。
 - 边按现有规范化 JSON/SHA256 规则计算 `descriptor_revision`，无需再 GET `/v1/lwd/descriptor`，也不在 membership 中重复传输 revision。`boot_id` 是选中 DP 的启动代际，`config_revision/capability_digest` 是云共享配置与能力版本；扫描模式的 `boot_id` 仍是现有全云启动代际。
 - `LwdProbeResult` 保存可选 membership，`to_control_message()` 只将它加入 SSE `delta.content`；`to_headers()` 保持不变，避免把大对象复制到响应头。网关只需透传 content JSON。
 - 边校验外层 `cloud_id` 为非空字符串且等于 `instance_id`、`engine_index` 为非负整数，以及 membership 字段完整性、地址/端口合法性和 `0 <= engine_index < cloud_dp_size`，再向 `dp_addr:coord_port` 发 PREPARE。构造后的 descriptor 仍执行现有 cloud/DP、boot/revision/capability 校验。
@@ -321,7 +321,7 @@ cloud_name = cloud-<dp0-canonical-ip>-r<dp0-first-physical-rank>
 - **云名及云 DP 的 `dp.addr`**：显式 `dp[i].addr` 优先；省略 `dp` 时使用每个节点自己的 `VLLM_HOST_IP`，最后才复用 `get_ip()` 的本机路由选址。云名固定取 DP0 的该地址。
 - **边名及边 DP0 地址**：扫描模式保留显式 `dp[0].addr`；按需模式与云侧使用同一原生启动元数据地址，即 `VLLM_HOST_IP`，未设置时复用 `get_ip()`。`coordination.source_ip` 不参与边名或 DP 地址生成。
 - **成员 HTTP 地址**：直接使用对应 DP 的 `dp.addr + coord_port`，与 ZMQ/Host 目的 IP 一致但端口不同。
-- **probe/activate 地址**：按 5.5 独立使用 `coord_url/listen_host`，边以 `source_ip` 作为本地源地址，避免把 prefix coordination 网段与 DP 数据网段混用。
+- **probe/activate 地址**：direct 模式与成员 HTTP 使用同一个入口 `dp.addr:coord_port`，边以 `source_ip` 作为本地源地址；云侧按 5.5 把 probe/activate 监听绑定在 `coordination.listen_host`，与成员监听同 IP 时合并为一个 app/socket。
 
 `0.0.0.0`、`::`、组播地址不能进入名称或 descriptor。多网卡机器应为每个边云节点显式设置 `VLLM_HOST_IP`；边需要为 prefix HTTP 绑定独立源地址时再设置 `source_ip`，两者互不影响。
 
@@ -382,7 +382,7 @@ coord_port_i = cli_coord_ports.get(i, 30100 + r_i)
 data_port_i = 16666 + r_i
 ```
 
-`cli_coord_ports` 是按全局 dp_idx 索引的 CLI 映射。`coord_url` 在最终协调访问地址和 `coord_port` 确定后按 5.5 生成或校验，与 DP 的 `addr` 解耦。
+`cli_coord_ports` 是按全局 dp_idx 索引的 CLI 映射。每个 DP 的协调入口固定为 `dp_addr:coord_port`，在 `coord_port` 确定后按 5.5 校验和绑定，不另行派生访问地址。
 
 所有结果必须落在 `[1, 65535]`。除了端口越界，还要检查不同基数区间和本机不同 DP 之间的交叉冲突，例如同一台云主机上 `r_0=0、r_1=100` 时，DP1 自动 `ctrl_port=30100` 会撞上 DP0 自动 `coord_port=30100`；当前 ctrl 的 wildcard bind 使该冲突即使 coord 使用另一块网卡也不能忽略。检测到冲突或端口已被占用时启动失败，明确指出两个冲突端点；部署方可通过 coord CLI 或调整物理设备分配消除冲突，运行时不得自动换端口，否则 membership 中的地址端口会与实际监听不一致。
 
@@ -391,7 +391,7 @@ data_port_i = 16666 + r_i
 单进程只需要知道本机 DP 的 IP 和设备映射，不需要知道其他机器的 DP 地址。非扫描模式完全无 `dp` 时，每个 DP 都按同一规则独立生成自己的端点和 scoped descriptor：
 
 1. 从本地原生元数据取得 `dp_idx`、第一个物理 rank、Worker 数和 `data_parallel_size`；`dp_addr` 取本节点 `VLLM_HOST_IP`，未设置时复用 `get_ip()`。
-2. 按 5.2 推导本 DP 的三类端口，并用本启动命令中该全局 `dp_idx` 的 CLI coord 覆盖项替换推导值；成员 HTTP 直接使用 `dp_addr`，probe/activate 按 5.5 独立解析 `coord_url/listen_host`，只校验和绑定本机 endpoint。
+2. 按 5.2 推导本 DP 的三类端口，并用本启动命令中该全局 `dp_idx` 的 CLI coord 覆盖项替换推导值；成员 HTTP 与 direct probe/activate 都使用 `dp_addr:coord_port`，只校验和绑定本机 endpoint。
 3. 本启动命令管理 DP0 时，可用 DP0 地址和首个物理 rank 自动派生 `cloud_name`；DP0 在远端时，原生上下文不提供该 rank，须由部署为所有节点显式配置同一个 `name`。不增加名称协商、DP0 HTTP 或 launcher 改动。
 4. 本 DP 生成自己的 `boot_id` 和 scoped `descriptor_revision`；`config_revision/capability_digest` 使用云共享原始配置与能力的规范化输入，不能把其他 DP 的动态地址作为本 DP 启动的前置条件。
 5. 本 DP 自身 EngineCore READY 后，才允许 health 通过并在 startup 中返回自己的 `cloud_membership`、接受边 PREPARE。全过程没有 DP0 HTTP 调用、bootstrap 接口、全量 descriptor 或跨 DP ready 屏障。
@@ -471,7 +471,7 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 | 服务/端口 | 协议与路由 | 云侧 bind | 边侧目的地址 | 边侧源地址 |
 | --- | --- | --- | --- | --- |
 | 成员 HTTP：`coord_port` | discovery/descriptor、PREPARE/STATUS/RELEASE、云内成员 report | 对应 DP 的 `dp.addr:coord_port` | 扫描为 DP0 `dp.addr`，按需为选中 DP `dp.addr` | 边数据网卡或 OS 路由选择 |
-| prefix HTTP：`coord_port` | direct probe/activate | `coordination.listen_host:coord_port` | 显式 `coord_url`；否则具体 `listen_host:coord_port` | `coordination.source_ip`；缺省由 OS 路由选择 |
+| prefix HTTP：`coord_port` | direct probe/activate | `coordination.listen_host:coord_port` | `dp.addr:coord_port`（与成员 HTTP 相同的入口） | `coordination.source_ip`；缺省由 OS 路由选择 |
 | `ctrl_port` | ZMQ ROUTER/DEALER 边云控制面 | 当前代码为兼容 NAT 按地址族绑定 `0.0.0.0`/`::`，并非绑定具体 `dp.addr` | `dp.addr:ctrl_port` | ZMQ 已有源地址规则 |
 | `data_port` | Host UCX listener | `dp.addr:data_port` | `dp.addr:data_port` | Host 数据面已有源地址规则 |
 
@@ -481,13 +481,13 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 
 1. **双网卡/双网段**：`listen_host` 和 `dp.addr` 都是具体且不同的单播地址，严格分成两个 app/socket；成员路由只出现在 `dp.addr`，probe/activate 只出现在 `listen_host`。
 2. **同一具体 IP**：两个相同 `(IP, coord_port)` socket 不能同时 bind，保留一个 socket，并将两类路由挂到同一 app；网络地址相同，逻辑路由仍分离。
-3. **wildcard**：`listen_host=0.0.0.0/::` 会覆盖 `dp.addr` 的同数值端口。启用动态成员时要求配置具体 `listen_host`，否则启动 fail-fast，不能依赖 `SO_REUSEADDR` 重叠绑定。只有 direct 服务时仍可保留现有 wildcard 监听，但没有显式 `coord_url` 就没有可 advertised 的目的地址，direct 边配置必须 fail-fast。
+3. **wildcard**：`listen_host=0.0.0.0/::` 会覆盖 `dp.addr` 的同数值端口。启用动态成员时要求配置具体 `listen_host`，否则启动 fail-fast，不能依赖 `SO_REUSEADDR` 重叠绑定。只有 direct 服务时仍可保留现有 wildcard 监听，边照常按 `dp.addr:coord_port` 访问。
 4. **无成员服务的静态场景**：只启动原有 prefix/gateway 控制 app；一旦开启动态成员，无论扫描还是按需，都按上述规则增加独立成员 app/socket。
 
 地址语义固定为：
 
-- `LwdCloudDescriptor.coord_addr/coord_port` 是成员 HTTP 入口，`coord_addr` **始终等于对应 DP 的 `dp_addr`**。gateway 启动消息只传 `cloud_membership.dp_addr/coord_port`，构造 descriptor 时派生 `coord_addr`。扫描模式对应 DP0，按需模式对应选中 DP；不再从 `coord_url/listen_host` 推导，也不为成员 HTTP 提供独立 NAT 地址覆盖。边必须能路由到该 `dp.addr:coord_port`。
-- direct probe/activate 的目的 URL 按 `显式 dp.coord_url > 具体 coordination.listen_host + dp.coord_port` 解析；`coord_url` 继续支持 DNS、NAT、代理和外部端口映射。`lwd_edge_probe.py` 与 `lwd_edge_engine.py` 不再回退到 `dp.addr`。
+- `LwdCloudDescriptor.coord_addr/coord_port` 是成员 HTTP 入口，`coord_addr` **始终等于对应 DP 的 `dp_addr`**。gateway 启动消息只传 `cloud_membership.dp_addr/coord_port`，构造 descriptor 时派生 `coord_addr`。扫描模式对应 DP0，按需模式对应选中 DP；不从 `listen_host` 推导，也不为成员 HTTP 提供独立 NAT 地址覆盖。边必须能路由到该 `dp.addr:coord_port`。
+- direct probe/activate 的目的 URL 固定为 `http://dp.addr:dp.coord_port`，与成员 HTTP 是同一个入口；`LwdDP` 不再提供 `coord_url` 覆盖。`lwd_edge_probe.py` 的初始 `_targets` 和 `lwd_edge_engine.py` 的运行期增量注册都按这个地址构造 URL。扫描 descriptor 只在顶层携带 DP0 的 `coord_port`，因此无网关扫描模式下只有 DP0 注册探测目标；按需 scoped descriptor 的顶层 `coord_port` 就是选中 DP 的端口。
 - `coordination.source_ip` 只是边发起 prefix HTTP 时绑定的本地源 IP，不是云侧目的地址。成员 HTTP 不机械复用该源地址，避免把 prefix 网段源 IP 用到 DP 数据网段。
 - ZMQ 和 Host UCX 始终使用 `dp.addr + ctrl_port/data_port`，不受 HTTP 分监听影响。
 
@@ -652,7 +652,7 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 1. `LwdCloudDescriptor` 增加可选 `cloud_dp_size`：
    - 扫描旧消息未携带时保持原行为，云全局 DP 数为 `len(dp)`，`dp` 必须完整且 `dp_idx=0..D-1` 连续；
    - 按需消息显式携带原生 `data_parallel_size`，允许 `dp` 只含一个任意 `dp_idx`，要求 `0 <= dp_idx < cloud_dp_size`。边和云的 ZMQ/Host 握手都使用 `cloud_dp_size`，不能使用 `len(scoped_dp)=1`。
-   - `LwdDPEndpoint` 另增加可选 `coord_url`，仅承载动态 direct 的 probe/activate 地址；旧消息缺省表示未提供，顶层 `coord_addr/coord_port` 始终专指成员 HTTP，详见 9.4。
+   - `LwdDPEndpoint` 只携带 `dp_idx/addr/ctrl_port/data_port`，不携带 probe/activate 地址；顶层 `coord_addr/coord_port` 始终专指成员 HTTP，direct probe/activate 按 `addr:coord_port` 访问，详见 9.4。
 2. 边由外层 `cloud_id/engine_index`、8 个 membership 字段及 4.1 的派生规则构造 scoped descriptor；选中 DP 在本地使用相同规则构造同一 descriptor。两边按现有规范化 JSON/SHA256 规则各自计算 `descriptor_revision`，因此 PREPARE 的现有 `descriptor_revision/cloud_boot_id/capability_digest` 字段无需增加或改形。
 3. 按需 scoped descriptor 的 `boot_id/cloud_boot_id` 表示选中 DP 的启动代际，扫描全云 descriptor 的对应字段仍表示全云启动代际。每个 DP 独立 fencing 自己的 session；一个 DP 重启不伪造或改变其他 DP 的 boot。
 4. `LwdLocalCloud._check_descriptor` 按描述形式区分：扫描全云 session 仍要求 `dp_indices=range(D)`；按需本地 scoped session 只接受 `dp_indices=(本 DP 的 dp_idx,)`。cloud name、boot、revision、capability 的现有校验继续生效。
@@ -675,18 +675,18 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 当前有两处相互关联的问题：
 
 - 云侧 `start_lwd_cloud_control_server()` 只按 `listen_host` 绑定一批 socket，并把动态成员路由与 probe/activate 挂进同一个 app（`lwd_cloud_control.py:796,877-903`），导致成员 HTTP 也落到 prefix coordination 网段。
-- 无网关 direct 的 `LwdEdgeProbeManager.__init__()` 在 `lwd_edge_probe.py:114` 用 `cloud.coord_url or http://cloud.addr:cloud.coord_port` 构造目标；运行期增量注册 `_lwd_register_probe_cloud()` 在 `lwd_edge_engine.py:456-478` 使用相同回退。probe 和 activate 共用 `_targets/LwdEdgePrefixClient`，所以双网段时两个阶段都会访问错误网络。
+- 无网关 direct 的 `LwdEdgeProbeManager.__init__()` 在 `lwd_edge_probe.py:114` 构造目标，运行期增量注册 `_lwd_register_probe_cloud()` 在 `lwd_edge_engine.py:456-478` 使用相同规则；两处都依赖 DP 上的显式 `coord_url` 覆盖，未配置时才回退到 `dp.addr`。probe 和 activate 共用 `_targets/LwdEdgePrefixClient`，所以双网段时两个阶段都会访问错误网络。
 
 两部分作为同一个全场景修复落地：
 
 1. **拆分云侧 app 和 socket**：prefix/gateway 控制 app 不再自动携带成员路由；成员 app 独立挂载 discovery/descriptor/connections/internal report。所有场景按 5.5 将成员 app 绑定 `dp.addr:coord_port`，将 probe/activate 绑定 `listen_host:coord_port`；同一具体 IP 时合并 socket，动态成员遇到 wildcard `listen_host` 时 fail-fast。
-2. **固定成员地址**：扫描 descriptor 的顶层 `coord_addr` 使用 DP0 `dp.addr`，按需 scoped descriptor/membership 使用选中 DP `dp.addr`。边侧 discovery/PREPARE/STATUS/RELEASE 和云内成员 report 都只访问该成员入口，不读取 prefix `coord_url`。
-3. **修正 direct 目的 URL**：将 `LwdDP.normalize_coord_url()` 当前脱离父实例、直接从 `dp.addr` 推导 URL 的逻辑上移到带云 `coordination` 上下文的实例/拓扑解析阶段；显式 `coord_url` 优先，否则用具体 `listen_host + coord_port`。`lwd_edge_probe.py` 与 `lwd_edge_engine.py` 只消费 resolved `cloud.coord_url`，删除各自重复的 `dp.addr` 回退。
-4. **补齐动态 direct 的 prefix 地址传递**：`LwdDPEndpoint` 增加可选 `coord_url`，语义仅为该 DP 的 probe/activate 目的 URL。扫描全云 descriptor 在 direct 模式必须携带每个 DP 的 resolved `coord_url`，gateway 模式可以省略；gateway 的 `cloud_membership` 不携带也不消费 `coord_url`。顶层 `coord_addr/coord_port` 仍专指成员 HTTP，不能与 endpoint `coord_url` 互换。
-5. **保留源地址语义**：`coordination.source_ip` 只绑定边侧 probe/activate HTTP 的本地源地址，不作为目的地址，也不要求成员 HTTP 复用。direct 下 `listen_host` 为 wildcard 且没有显式 `coord_url` 时，在配置/启动阶段报出“缺少可访问协调地址”。
+2. **固定成员地址**：扫描 descriptor 的顶层 `coord_addr` 使用 DP0 `dp.addr`，按需 scoped descriptor/membership 使用选中 DP `dp.addr`。边侧 discovery/PREPARE/STATUS/RELEASE 和云内成员 report 都只访问该成员入口。
+3. **固定 direct 目的 URL**：`LwdDP` 不再提供 `coord_url`，拓扑解析也不再派生或校验该字段；direct probe/activate 的目的 URL 固定为 `http://dp.addr:dp.coord_port`，与成员 HTTP 是同一个入口。`lwd_edge_probe.py` 与 `lwd_edge_engine.py` 直接按 `addr` 和 `coord_port` 构造 URL。
+4. **动态 direct 的协调端口**：`LwdDPEndpoint` 不携带 probe/activate 地址。按需 scoped descriptor 的顶层 `coord_port` 就是选中 DP 的端口；扫描全云 descriptor 只在顶层携带 DP0 的 `coord_port`，无网关扫描模式下只有 DP0 注册探测目标，其他 DP 按无协调入口处理。
+5. **保留源地址语义**：`coordination.source_ip` 只绑定边侧 probe/activate HTTP 的本地源地址，不作为目的地址，也不要求成员 HTTP 复用。
 6. **保持传输地址不变**：ZMQ 和 Host UCX 仍使用 descriptor/DP 的 `addr + ctrl_port/data_port`。
 
-该修复可以独立于按需连接池先合入，并必须补双网段回归测试：静态和动态 direct 的 probe/activate 都访问 `listen_host/coord_url`，成员 HTTP 访问 `dp.addr`，同一条连接的 ZMQ/UCX 仍访问 `dp.addr`；同时覆盖显式 `coord_url`、同 IP 合并监听、wildcard 无 URL 的 fail-fast 和动态 descriptor 路径。
+该修复可以独立于按需连接池先合入，并必须补双网段回归测试：静态和动态 direct 的 probe/activate 与成员 HTTP 都访问 `dp.addr:coord_port`，同一条连接的 ZMQ/UCX 仍访问 `dp.addr`；同时覆盖同 IP 合并监听、动态成员 wildcard `listen_host` 的 fail-fast 和动态 descriptor 路径。
 
 ## 10. 故障、边界与风险分析
 
@@ -700,7 +700,7 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 | **云侧 usage admission 超时（30s）** | 边等待/建链过慢时，云认为请求未接入，结束 SSE；边即使最后建好链也无法完成该请求，云 prefix reservation/usage registration 被清理或留下短期状态 | 时间预算分层：请求等待 + 建链上限 + drain 预算 < 30s；必要时调整云窗口或采用两阶段选择先建链再转发真实请求；超时后边关闭流并清理 |
 | **网关单流已转发后边拒绝/失败** | 网关与云已做 prefix probe/usage 登记；边关闭流，网关可能误判云故障或重试；请求重复到达不同云 | 定义边取消错误码/不惩罚云端健康；网关重试上限与去重；推荐两阶段选择从根源避免；日志关联 gateway request id/edge id |
 | **网关选中未建链 DP，边连接其他 DP** | 边不能服务该 DP；若回退到其他云/DP 会破坏网关选路和 prefix/usage 归属 | 按需模式禁止回退；精确校验 `(cloud_name, dp_idx)`；连接池按 DP 建链；网关需 DP 级健康与路由 |
-| **选中 DP 成员 coord 不可达 / 防火墙** | 边拿到选中元组和 membership，但无法通过 `dp.addr:coord_port` 直接 PREPARE；请求失败 | 部署要求每个可被网关选择的 DP 数据地址上的成员 HTTP 端口都对边可达；跨网段需路由策略和防火墙放行；启动期 health 检查并快速失败；成员 HTTP 不使用 prefix `coord_url` 做 NAT 覆盖 |
+| **选中 DP 成员 coord 不可达 / 防火墙** | 边拿到选中元组和 membership，但无法通过 `dp.addr:coord_port` 直接 PREPARE；请求失败 | 部署要求每个可被网关选择的 DP 数据地址上的成员 HTTP 端口都对边可达；跨网段需路由策略和防火墙放行；启动期 health 检查并快速失败；成员 HTTP 不提供独立的 NAT 地址覆盖 |
 | **`cloud_membership` 被伪造/错误** | 边连接错误或恶意 coord/DP 地址，可能泄露请求、SSRF、错误建链 | 首版依赖内网可信边界和网络 ACL，边校验外层 `cloud_id/instance_id/engine_index`、字段完整性和地址合法性；PREPARE 校验 boot/revision/capability；限制边可访问的协调/数据网段 |
 | **同云多 DP session 协调混乱** | 若仍把不同 DP 的请求发给 DP0，或本地 session 错用其他 DP 的 boot/revision，会被拒绝或误释放 | PREPARE/STATUS/RELEASE 固定访问 membership 中的选中 DP；每 DP 独立本地 session 和 fencing；同云不同 DP 不共享 session 状态 |
 | **释放/重建竞争** | 驱逐释放后立刻选中同一 `(cloud, dp)`；本地已释放但云端仍 DRAINING；新 PREPARE 收到 DRAINING | `WAIT_PREVIOUS_SESSION` 状态等待 DOWN；cloud peer-liveness 兜底；本地槽位可先用于其他云但不能假设旧云已可用 |
@@ -711,7 +711,7 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 | **物理 rank 元数据缺失或本地映射错误** | 无法生成稳定 name/端口；若等 Worker 初始化再取又会晚于 HTTP bind | LWD 直接读取原生本地 DP→设备映射和 DP0 rendezvous 地址；只做 DP 级识别与校验，缺失、乱序、重复或不一致立即启动失败，不增加 launcher 交换逻辑 |
 | **自动端口越界、交叉冲突或已被占用** | `30000+r` 与 `30100+r` 区间可能跨 DP 相撞；若进程静默换端口，membership 和实际监听不一致 | 本地校验三类端口范围及实际 bind endpoint 唯一（包括 ctrl wildcard 冲突），随后实际 bind；冲突 fail-fast 并提示显式端口覆盖，禁止运行时自动改端口 |
 | **CLI/网关 coord 映射错位或漂移** | 多机时把本地列表位置当全局 dp_idx、漏配本机 DP，或网关登记端口与云最终监听不一致，会选错/连错 DP | CLI 使用显式 `dp_idx:port` 并校验恰好覆盖本地全局 DP 集合；重复/缺漏/越界 fail-fast；网关按选中 DP 核对 membership 地址端口，不一致即隔离；由同一部署产物生成两侧配置 |
-| **协调网段与 DP 数据网段混用** | probe/activate 错用 `dp.addr`，或成员 HTTP 错用 `listen_host`，双网卡时访问失败；ZMQ/UCX 若改用 `listen_host` 也会连错数据网络 | 全场景拆分 app/socket：probe/activate 使用 `coord_url > 具体 listen_host`，成员 HTTP 使用 `dp.addr`；`source_ip` 只作边侧本地源地址；ZMQ/UCX 始终使用 DP endpoint addr；补静态/动态双网段回归测试 |
+| **协调网段与 DP 数据网段混用** | 成员 HTTP 错用 `listen_host` 会落到 prefix coordination 网段；ZMQ/UCX 若改用 `listen_host` 也会连错数据网络 | 全场景拆分 app/socket：云侧成员 HTTP 绑定 `dp.addr:coord_port`，probe/activate 绑定 `coordination.listen_host:coord_port`，同 IP 合并为一个 app/socket；边侧成员 HTTP 与 direct probe/activate 都访问 `dp.addr:coord_port`，所以 direct 部署需要 `listen_host` 与 `dp.addr` 为同一 IP；`source_ip` 只作边侧本地源地址；ZMQ/UCX 始终使用 DP endpoint addr；补静态/动态回归测试 |
 | **双 HTTP 监听地址重叠** | 两个服务在同数值 coord_port 上 bind 相同 `(IP, port)` 会失败；wildcard 会覆盖 dp.addr | 不同具体单播 IP 使用两个 socket；同一具体 IP 合并为一个 socket/app；动态成员遇到 wildcard listen_host 直接 fail-fast，不依赖 SO_REUSEADDR 重叠绑定 |
 | **scoped descriptor 被当作全云 descriptor** | 用列表下标取 DP1 会越界；用 `len(dp)=1` 握手会把云总 DP 数报错；扫描的全量校验也会拒绝稀疏 DP | descriptor 显式携带 `cloud_dp_size`，按 `endpoint.dp_idx` 查找；扫描缺省保持 `len(dp)` 和连续校验；按需只接受本 DP 单元素列表 |
 | **共享配置版本与 scoped revision 混用** | 各 DP 地址、boot 不同，若强行要求全云 descriptor revision 相同会互相 fencing；若共享 config/capability 又包含本地端点，会产生无意义差异 | `config_revision/capability_digest` 只从云共享输入计算；`descriptor_revision/boot_id` 是 DP 局部版本；启动日志同时打印共享身份与本地 scoped 快照 |
@@ -755,30 +755,30 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 | --- | --- |
 | `vllm/entrypoints/common/cli_args.py` | 在 `validate_parsed_serve_args()` 中调用 LWD CLI 校验；利用 supervisor 拆分前的原始 rank/start-rank/local-size 验证映射恰好覆盖本命令的本地全局 DP 集合 |
 | `vllm/engine/arg_utils.py` | `EngineArgs` 增加单条 `--lwd-coord-ports dp_idx:port,...` 并解析为映射；保留原始映射并随 LWD 配置传递；拆分后的各 DP 在 `ParallelConfig` 就位后只校验和读取自身 dp_idx，允许兄弟 DP 条目；不改写原生 `--port` 或 `data_parallel_rpc_port` |
-| `vllm/config/lwd/topology.py` | 动态 `name` 可省略；扫描要求完整显式 DP，非扫描必须省略 DP；`LwdConfig.from_topology()` 按角色归一化内部 `membership_mode`，扫描云开启 gateway 仍保持扫描；resolved 解析显式保留该标记，`on_demand_membership` 只读取归一化结果；标记不接受 YAML 输入且从 digest 排除；无 DP 时不再靠端口推断角色；动态边无 `discovery` 时要求 `gateway.enabled=true` 且拒绝 DP 覆盖；probe/activate 的 `coord_url` 改为显式值或具体 `listen_host` 派生，direct 禁止回退 `dp.addr`；动态成员遇到 wildcard `listen_host` fail-fast，同 IP 允许合并监听 |
+| `vllm/config/lwd/topology.py` | 动态 `name` 可省略；扫描要求完整显式 DP，非扫描必须省略 DP；`LwdConfig.from_topology()` 按角色归一化内部 `membership_mode`，扫描云开启 gateway 仍保持扫描；resolved 解析显式保留该标记，`on_demand_membership` 只读取归一化结果；标记不接受 YAML 输入且从 digest 排除；无 DP 时不再靠端口推断角色；动态边无 `discovery` 时要求 `gateway.enabled=true` 且拒绝 DP 覆盖；`LwdDP` 不再提供 `coord_url`，direct probe/activate 固定访问 `dp.addr:coord_port`；动态成员遇到 wildcard `listen_host` fail-fast，同 IP 允许合并监听 |
 | `vllm/config/lwd/entry.py` | 拆分原始配置解析和运行期 local instance 绑定；以 `LwdConfig.role` 做角色及 CLI 参数适用范围校验；保存 CLI coord 覆盖映射但不把它变成 YAML 字段；resolved name/dp 就位后再生成 coordination 身份，移除 `local_instance()` 对 name/dp 的提前断言；`local_dp(dp_rank)` 按全局 dp_idx 查找 scoped 本地 DP，非本地 DP 明确报错 |
 | `vllm/config/vllm.py` | 在 `ParallelConfig` 和原生启动元数据可用后接入身份解析；保证 Engine/Worker 获取 resolved snapshot，而不是空 DP 的原始配置 |
-| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_identity.py`（新） | 统一规范 IP、实例名、第一个物理 rank、本地 DP/端口及 `CLI coord > 推导` 覆盖优先级；非扫描不读取 YAML DP 回退；`dp.addr` 使用各节点 `VLLM_HOST_IP` 并同时作为成员 HTTP 地址，probe/activate 独立使用 `coord_url/listen_host`；本地管理 DP0 时自动派生一致云名，远端 DP0 且省略 name 时 fail-fast；EngineCore/SPMD 已确定本地 DP rank 时只解析当前全局 DP，避免对 supervisor 已切分设备再次按完整 DP 集合切分；启动握手重新解析配置时优先保留 resolved `cloud_dp_size`，不采用已重置的原生 DP=1，也不 clamp 全局 dp_idx；不增加 launcher 交换，生成本地 resolved snapshot 和 digest 输入 |
+| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_identity.py`（新） | 统一规范 IP、实例名、第一个物理 rank、本地 DP/端口及 `CLI coord > 推导` 覆盖优先级；非扫描不读取 YAML DP 回退；`dp.addr` 使用各节点 `VLLM_HOST_IP` 并同时作为成员 HTTP 与 direct probe/activate 的访问地址（`dp.addr:coord_port`）；本地管理 DP0 时自动派生一致云名，远端 DP0 且省略 name 时 fail-fast；EngineCore/SPMD 已确定本地 DP rank 时只解析当前全局 DP，避免对 supervisor 已切分设备再次按完整 DP 集合切分；启动握手重新解析配置时优先保留 resolved `cloud_dp_size`，不采用已重置的原生 DP=1，也不 clamp 全局 dp_idx；不增加 launcher 交换，生成本地 resolved snapshot 和 digest 输入 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_connection_pool.py`（新） | 按 `(cloud_name, dp_idx)` 的需求合并、固定 32 槽、LRU 驱逐、pin/reservation、FIFO 容量等待和统一 15 秒绝对 deadline；同 key descriptor 变化时将已建旧 incarnation drain/release 后重建，旧 session 已被云撤销的 RELEASE 错误仅在该路径忽略；调用单 DP lifecycle，文件内定义 32/15/5 秒固定常量，不提供 YAML 配置 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_on_demand.py`（新） | 从 gateway 外层选中元组和 8 个 membership 字段构造 scoped descriptor；复用真实 `LwdEdgeConnectionDriver/LwdEdgeRuntimeConnector` 执行 PREPARE→connect→READY 和 drain/release；失败重试复用 session，远端 DOWN 丢失时完成本地视图释放 |
-| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_protocol.py` | `LwdCloudDescriptor` 增加可选 `cloud_dp_size`；缺省保持扫描全量连续 DP 校验，显式携带时支持按需单元素稀疏 DP；`LwdDPEndpoint` 增加仅供动态 direct probe/activate 使用的可选 `coord_url`，顶层 `coord_addr` 固定为成员 DP addr；定义 8 字段 `cloud_membership`，由外层选中元组与派生规则构造 scoped descriptor；PREPARE/STATUS/RELEASE 字段不变 |
+| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_protocol.py` | `LwdCloudDescriptor` 增加可选 `cloud_dp_size`；缺省保持扫描全量连续 DP 校验，显式携带时支持按需单元素稀疏 DP；`LwdDPEndpoint` 只携带 `dp_idx/addr/ctrl_port/data_port`，不携带 probe/activate 地址，顶层 `coord_addr` 固定为成员 DP addr；定义 8 字段 `cloud_membership`，由外层选中元组与派生规则构造 scoped descriptor；PREPARE/STATUS/RELEASE 字段不变 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_sessions.py` | 扫描全云 descriptor 保持整云 PREPARE 校验；按需 scoped descriptor 只接受本 DP 的单元素 `dp_indices`，每 DP 本地 `LwdLocalCloud` 管理 session/fencing，固定最多 64 个活动 session，DOWN 后释放名额；边侧 `LwdEdgeMembership` 按链接 view/ready |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_http.py` | 提供独立成员 app，不再依附 prefix/gateway app；扫描云 DP0 保留公开 discovery/全云 descriptor/connections，其余 DP 提供 internal report，开启 gateway 不改变这些路由；按需云每个 DP 挂载公开 connections PREPARE/STATUS/RELEASE 并绑定本地单 DP session；云内 report 也走成员 dp.addr；不增加 bootstrap 接口，外部成员 HTTP 路径和既有字段不变 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_runtime.py` | 每个 DP 使用本地 scoped descriptor 和 `cloud_dp_size`；`LwdCloudStartupGroup` 按需在本 DP EngineCore READY 后设置本地 `self_ready`，扫描保留 DP0 全云 ready 聚合 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_membership_reporter.py` | 扫描保留向 DP0 报告；按需 READY/DOWN 直接由选中 DP 的本地 session/reporter 处理，不跨 DP 转发 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_discovery.py` | 抽取可复用的单链接 lifecycle（prepare/connect/ready/release/state check）；扫描模式仍用整云全 DP；按需模式供连接池调用 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_edge_driver.py` | descriptor/request/activated/command/released 改为按链接 key；release 只处理 `request.dp_indices`；`note_cloud_params` 只等子集；`LwdEdgeCommand` 增加非 abort drain 模式 |
-| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_edge_runtime.py` | 两种动态模式在成员运行前解析自动 edge name，非扫描模式可生成边 DP0；由 descriptor 构造运行期 DP 时，动态 direct 从 endpoint 可选 `coord_url` 填 probe 地址，成员 HTTP 始终使用顶层 `coord_addr=dp.addr`；按 `endpoint.dp_idx` 查找 scoped 端点；`start_control` 使用 `cloud_dp_size or len(dp)`；`begin_release` 支持优雅 drain/强制 abort；按 `discovery` 有无装配扫描 service 或按需连接池 |
+| `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_edge_runtime.py` | 两种动态模式在成员运行前解析自动 edge name，非扫描模式可生成边 DP0；由 descriptor 构造运行期 DP 时，`coord_port` 取自 descriptor 顶层（DP0 或按需选中 DP），probe 地址与成员 HTTP 都使用 `dp.addr:coord_port`；按 `endpoint.dp_idx` 查找 scoped 端点；`start_control` 使用 `cloud_dp_size or len(dp)`；`begin_release` 支持优雅 drain/强制 abort；按 `discovery` 有无装配扫描 service 或按需连接池 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_cloud_runtime.py` | 适配选中 DP 的本地单 DP session、READY/DOWN 和 release；状态机核心保持不变，不向 DP0 转发按需协商 |
 | `vllm/v1/lwd_control/lwd_dynamic_membership/lwd_cloud_adapter.py` | 按本地 DP session 回收连接/撤销动态边，确认同云其他 DP 的独立 session 不受影响 |
 | `vllm/v1/worker/lwd_edge/lwd_edge_worker.py` | GPU 边实现动态 Host build/wait/remove Worker RPC，复用公共 Host 连接生命周期；build/wait 仅由 TP0 执行，其他 Worker 返回 None；build 后重置 comm service，remove 后 abort 对应连接，与 Ascend Worker 使用同一 Engine 适配接口 |
 | `vllm/distributed/lwd/host/lwd_host_channels.py` | 按需零边链接启动时通过 `local_dp(dp_rank)` 选择当前 DP 的 Host listener，DP1 不越界且只绑定自身 `dp.addr:data_port` |
 | `vllm/v1/lwd_control/control_edge_scheduler/lwd_gateway_activation.py` | 解析 8 字段 `cloud_membership`，校验外层选中元组；按需模式 `ensure_link(cloud_name, dp_idx, membership)` 并等待；建链后立即 pin 到 `mark_admitted`，abort/close/失败释放；超时清理 gateway drain；结果校验统一到 `(cloud_name, dp_idx)` |
-| `vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py` | 装配连接池；入口 gate 与就绪后 gate 分离；按需请求不被缓存 silent 路由阻挡，由激活路径执行 incarnation 恢复；按需模式禁止 preferred 回退；pin/reservation 衔接；activate 失败复用 enqueue 后拒绝路径，返回一次 retryable `cloud_unavailable` 错误而非空 abort；增量注册 probe 时只使用 resolved `coord_url`，删除 `dp.addr` 回退及过时注释 |
+| `vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_engine.py` | 装配连接池；入口 gate 与就绪后 gate 分离；按需请求不被缓存 silent 路由阻挡，由激活路径执行 incarnation 恢复；按需模式禁止 preferred 回退；pin/reservation 衔接；activate 失败复用 enqueue 后拒绝路径，返回一次 retryable `cloud_unavailable` 错误而非空 abort；增量注册 probe 时按 `http://dp.addr:dp.coord_port` 构造目标，与初始 `_targets` 使用同一规则 |
 | `vllm/v1/lwd_control/lwd_comm/lwd_control_plane_factory.py` | 动态云控制面用 resolved `cloud_dp_size` 校验原生全局 DP 数，并通过 `local_dp(dp_rank)` 取得当前 DP 的 ctrl endpoint，避免把 scoped 本地列表当全云拓扑 |
-| `vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_probe.py` | direct probe/activate 的 `_targets` 只消费 resolved `coord_url`；缺协调入口 fail-fast，不再从 `dp.addr` 拼接 |
+| `vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_probe.py` | direct probe/activate 的 `_targets` 按 `http://dp.addr:dp.coord_port` 构造；没有 `coord_port` 的云 DP 不注册 probe 目标 |
 | `vllm/v1/lwd_control/control_edge_scheduler/lwd_edge_scheduler.py` | 按需模式 preferred 不可用时不回退；release 摘路由语义复用现有方法 |
-| `vllm/v1/lwd_control/lwd_comm/lwd_prefix.py` | `LwdProbeResult` 增加可选 `cloud_membership`，仅含 `cloud_dp_size/coord_port/dp_addr/ctrl_port/data_port/boot_id/config_revision/capability_digest`；仅 `to_control_message()` 序列化到 SSE content，`to_headers()` 不变；外层继续提供云名/DP/协议，构造 descriptor 时派生 `coord_addr=dp_addr` 和 `protocol_version=1`；动态 direct 可另带 endpoint `coord_url`，gateway 不消费 |
+| `vllm/v1/lwd_control/lwd_comm/lwd_prefix.py` | `LwdProbeResult` 增加可选 `cloud_membership`，仅含 `cloud_dp_size/coord_port/dp_addr/ctrl_port/data_port/boot_id/config_revision/capability_digest`；仅 `to_control_message()` 序列化到 SSE content，`to_headers()` 不变；外层继续提供云名/DP/协议，构造 descriptor 时派生 `coord_addr=dp_addr` 和 `protocol_version=1`；membership 的 `coord_port` 就是选中 DP 的协调端口，成员 HTTP 与 direct probe/activate 共用 `dp_addr:coord_port` |
 | `vllm/v1/lwd_control/control_cloud_scheduler/lwd_gateway_control.py` | 启动控制消息写入选中 DP 的 8 字段 `cloud_membership`；health 和 Chat Completions 在本 DP local_ready 前均返回 503 `NOT_READY`，ready 后才响应用于选云的成员信息；外层选中元组与其余字段不变 |
 | `vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_engine.py` | 云侧动态 PREPARE 连接按当前全局 `_lwd_engine_index` 调用 `local_dp()`，使用本 DP 地址与 data_port，不再按 scoped 列表位置取 DP |
 | `vllm/v1/lwd_control/control_cloud_scheduler/lwd_cloud_control.py` | 在 `_bind_control_sockets` 前解析共享云名和本地 DP/端口；扫描云即使开启 gateway 也保留全云 descriptor、DP0 ready 聚合和 report/forward 路由，按需云才使用单 DP scoped descriptor 和本地 ready；单机与跨机按需都只安装本地 resolved view，不执行 DP0 自举；所有场景拆分 prefix/gateway app 与成员 app，分别绑定 `listen_host:coord_port` 和 `dp.addr:coord_port`，同 IP 合并、动态 wildcard fail-fast；成员 descriptor/membership 使用对应 DP addr，ZMQ/UCX 地址语义不变 |
@@ -800,16 +800,16 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 - 模式选择：边端 `dynamic_membership=true` + discovery + 显式 DP 走扫描，无 discovery + 无 DP + gateway 走按需；云端显式 DP 走扫描、省略 DP 走按需，扫描云开启 gateway 仍返回全云 DP 并等待全云 ready；非扫描边携带 DP 覆盖、无 discovery 且无 gateway 均启动拒绝；resolved DP 生成后按需模式保持不变；不新增 YAML 配置字段，仅非扫描云 coord 增加 CLI 覆盖项；无 `dp` 时角色只由 `LwdConfig.role` 决定。
 - 自动名称：同一 IP/第一个物理 rank 跨重启生成同一名称；边/云前缀区分角色；同实例所有 DP 复用实例名并由 `dp_idx` 区分；显式 name 覆盖；IPv4/IPv6 规范化、名称长度、wildcard/zone 地址拒绝；同一 `(cloud_name, dp_idx)` 对应不同活动协调入口的冲突被隔离。
 - IP 与 rank 来源：扫描模式保留显式 `dp.addr`；按需边云名称和 DP addr 统一使用 `VLLM_HOST_IP > get_ip()`，`source_ip` 不参与名称或 DP 地址生成且仍保留为 prefix HTTP 源地址；验证第一个物理 rank 来自原生 DP Worker 顺序而非 PID/dp_idx；本机 DP0 自动命名与显式 name 覆盖，远端 DP0 且省略 name 时因缺首个物理 rank fail-fast；测试 mock 断言不调用 launcher 新增接口或 DP0 名称服务。
-- 双网段地址：probe/activate URL 覆盖 `显式 coord_url > 具体 listen_host + coord_port`；membership 只传 `dp_addr/coord_port`，构造的成员 descriptor 满足 `coord_addr == 对应 dp.addr`；动态成员遇到 wildcard `listen_host` fail-fast，direct-only wildcard 且无 `coord_url` fail-fast；`source_ip` 只作边侧本地源地址；`data_parallel_master_ip` 不被当成全量 DP addr 或 probe/activate 的 `listen_host`。
+- 双网段地址：probe/activate URL 固定为 `http://dp.addr:coord_port`，与成员 HTTP 入口相同；membership 只传 `dp_addr/coord_port`，构造的成员 descriptor 满足 `coord_addr == 对应 dp.addr`；动态成员遇到 wildcard `listen_host` fail-fast；`source_ip` 只作边侧本地源地址；`data_parallel_master_ip` 不被当成全量 DP addr。
 - ready 语义：扫描模式仍在全部云 DP EngineCore 启动后由 DP0 self_ready；按需模式在本 DP 自己 EngineCore READY 后得到 local_ready，即可返回自身 membership 并接受 PREPARE，即使其他 DP 未 ready 且当前零边云链接；单个边 session READY 和边连接池 READY 分别由所选 DP 的成员协商与本地建链触发，不改变这两种启动状态。
-- 自动 DP/端口：验证 `30000/30100/16666 + r_i` 公式、`coord_url` 使用最终端口、端口范围；覆盖 `ctrl(100)==coord(0)` 交叉冲突、同地址重复端口和 bind 失败；边无 DP 时只生成本地 DP0 且不监听三类端口；扫描云仍使用 YAML 显式端口。
+- 自动 DP/端口：验证 `30000/30100/16666 + r_i` 公式、probe/activate 目标使用最终 `coord_port`、端口范围；覆盖 `ctrl(100)==coord(0)` 交叉冲突、同地址重复端口和 bind 失败；边无 DP 时只生成本地 DP0 且不监听三类端口；扫描云仍使用 YAML 显式端口。
 - coord CLI：验证单条逗号分隔 `dp_idx:port` 列表解析、`CLI > 推导`、单机多 DP 和跨机非连续全局 dp_idx 映射；完全省略时全部按 rank 推导，一旦配置则在 supervisor 拆分前对缺本地 DP、含非本地/越界 DP、重复参数/dp_idx、空项、空白字符和非法端口 fail-fast；边/静态/扫描云误用 fail-fast；拆分后的每个子 DP 从同一映射只取自己的值并允许兄弟 DP 条目，无需 launcher 特判。
 - 本地 DP 自描述：单机和跨机都只从原生本地元数据生成自身 endpoint；不同 DP 共享外层 cloud_name 以及 membership 的 cloud_dp_size/config/capability，但 `dp_addr/ports/boot_id` 和派生的 `coord_addr/descriptor_revision` 各自独立，且每个 DP 构造的 descriptor 内 `coord_addr == dp_addr`；没有 DP0 HTTP、bootstrap 或全量 DP 清单；local_ready 前 gateway health/业务请求均 503，ready 后才返回可用 membership；远端 DP0 且省略 name 时 fail-fast。
 - resolved digest：自动 name/本地 dp/cloud_dp_size 进入规范化 resolved snapshot 和本地 digest；内部 `membership_mode` 在角色入口归一化、resolved 解析时保留且不进入 digest；共享 config/capability 从原始公共配置计算并跨 DP 一致，按需云只排除本机 `coordination.listen_host`，验证两个节点使用不同监听地址仍保持相同共享版本且各自只解析本地 endpoint；scoped descriptor revision 允许跨 DP 不同；扫描模式只补省略的名称，原有显式 DP 配置和端口校验保持兼容。
 - 固定常量：边端连接上限为 32、请求等待为 15 秒、drain 为 5 秒，每个云 DP 活动 session 上限为 64；连接池构造函数可在测试中注入更小上限和短超时，生产路径始终使用代码常量。验证第 65 个新 session 返回 503 `CAPACITY_EXCEEDED`，幂等 PREPARE 不增加计数，DRAINING 占名额，DOWN 后可以复用槽位。
 - 控制消息：8 个 `cloud_membership` 字段在 SSE content 中序列化/解析，headers 不包含 membership；外层 `cloud_id == instance_id`、`engine_index` 非负，缺失/非法字段拒绝，旧消息兼容；显式断言构造的 descriptor 使用外层 `cloud_name/dp_idx`、固定 `protocol_version=1` 且 `coord_addr == dp_addr`，`coord_port/dp_addr/ctrl_port/data_port` 同属选中 DP。
 - 网关协调配置：每个可选 DP 的登记值与启动 CLI 来自同一部署产物；membership 地址端口一致时接受，不一致时隔离并告警；网关不按物理 rank 自行推导或改写端口。
-- direct 地址 bug 回归：静态/动态 direct 的初始目标和运行期增量注册都从 endpoint 的 resolved `coord_url` 构造 probe/activate 地址，显式 URL 覆盖具体 `listen_host`；成员 HTTP 使用顶层 `coord_addr == dp.addr`，扫描对应 DP0、按需对应选中 DP；ZMQ/UCX 目标始终保持 `dp.addr`，`source_ip` 只绑定本地源地址。
+- direct 地址回归：静态/动态 direct 的初始目标和运行期增量注册都按 `http://dp.addr:coord_port` 构造 probe/activate 地址，与成员 HTTP 入口相同；成员 HTTP 使用顶层 `coord_addr == dp.addr`，扫描对应 DP0、按需对应选中 DP；ZMQ/UCX 目标始终保持 `dp.addr`，`source_ip` 只绑定本地源地址。
 - scoped descriptor：`cloud_dp_size` 缺省时保留扫描全量连续 DP 校验；显式为 D 时允许只含 DP j 的稀疏列表；按 `endpoint.dp_idx` 取 DP1 不越界；Host/ZMQ 握手使用 D 而不是 1；`PREPARE(dp_indices=[j])` 由 DP j 本地接受，非法 idx/重复 DP/错误 revision 拒绝；release 只等该 DP released；DRAINING/fencing 和每 DP 独立 boot。
 - 连接池：按 `(cloud, dp)` 需求合并；READY 命中；CONNECTING 占位；`OrderedDict` LRU；pin/reservation 不驱逐且可跨线程释放；固定上限严格生效；FIFO 容量等待；容量、drain/release、建链共享同一绝对期限，超时后后台操作继续。
 - 云 incarnation 变化：同 key descriptor 改变时释放并重建旧连接；旧 session 已被云撤销时仍能完成本地恢复，其他 RELEASE 错误不被吞掉；建链失败仍回滚槽位。
@@ -818,7 +818,7 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 - GPU 边动态 Host：真实 Worker 方法委托公共 Host build/wait/remove，build 成功后 reset comm service，remove 后 abort connection；无数据面 IO 时 remove 安全返回。
 - 驱逐生命周期：非 abort drain 先摘路由、等在途空闲；drain 超时强制 abort；本地释放成功后槽位释放；远端 DOWN 丢失时本地视图仍完成释放且请求可重试；池失败回滚和同 session 重试；同云其他 DP 链接不受影响。
 - 请求路径：零链接入口 gate 放行到网关；缓存 silent 路由也不阻挡按需激活和 incarnation 重建，扫描/静态 gate 行为不变；启动消息校验云名/dp；ensure_link 等待成功后续准入；preferred 精确匹配不回退；激活超时清理 gateway drain；ensure_link 后 pin 防竞态；activate 失败只返回一次带原始原因的 retryable `cloud_unavailable`，不走空 abort，也不进入 admission。
-- HTTP 路由与监听：按需 PREPARE/STATUS/RELEASE 全部只访问选中 DP，mock 断言不调用 `/discovery`、`/descriptor` 或 DP0；每个 DP 的本地路由只操作自身 session；扫描仍由 DP0 返回全云 descriptor 并处理全量 PREPARE。不同具体 IP 使用两个 app/socket 和相同数值端口，同一具体 IP 合并为一个 app/socket；动态成员 wildcard `listen_host` fail-fast，direct-only wildcard 无 `coord_url` fail-fast。
+- HTTP 路由与监听：按需 PREPARE/STATUS/RELEASE 全部只访问选中 DP，mock 断言不调用 `/discovery`、`/descriptor` 或 DP0；每个 DP 的本地路由只操作自身 session；扫描仍由 DP0 返回全云 descriptor 并处理全量 PREPARE。不同具体 IP 使用两个 app/socket 和相同数值端口，同一具体 IP 合并为一个 app/socket；动态成员 wildcard `listen_host` fail-fast。
 - 回归：现有 `test_dynamic_membership*.py`、扫描预建模式、静态/动态拓扑测试全部保持通过。
 
 ### 12.2 真实/集成验证（目标环境）
@@ -834,9 +834,9 @@ VLLM_HOST_IP=10.30.0.21 vllm serve "$MODEL" \
 9. 扫描模式自动名称：边云均省略 `name`、保留现有显式 `dp`，重启后名称不变，同实例多个 DP 的名称相同且 `dp_idx` 不同；同名冲突被网关/边隔离，原扫描全 DP 预建行为不变。
 10. 单机按需无 `name/dp`：从原生 DP 元数据启动边云，逐 DP 检查实际 `ctrl/coord/data` 监听符合公式；配置完整的本地 CLI coord 映射后只改变 coord 监听；检查成员 HTTP 与 prefix/gateway HTTP 分别绑定 `dp.addr` 和 `listen_host` 的同一数值端口；网关选择其中一个 DP 后仍只建立该 DP 链接。另以显式 DP 的扫描云开启 gateway，确认 DP0 仍提供全云 discovery/descriptor、收齐全云 DP ready 后可扫描预建。
 11. 跨机按需无 `dp`：至少两台机器、多个 DP，所有节点显式配置统一 `name`，各自配置本机 `VLLM_HOST_IP` 和 `coordination.listen_host`。验证各 DP 独立 ready 后返回不同 `dp_addr/coord_port/ctrl_port/data_port/boot_id`，但外层 `cloud_id` 与 membership 的 `cloud_dp_size/config_revision/capability_digest` 一致，特别确认不同 `listen_host` 不改变共享版本；边构造 descriptor 时派生各自 `coord_addr=dp_addr`；选择 DP j 时边只访问 DP j，不发生 DP0 HTTP 调用，也不需要等待其他 DP ready。另验证远端 DP0 且省略 name 时启动 fail-fast。
-12. 自动配置故障：分别注入本地物理 rank 缺失、远端 DP0 首个物理 rank 缺失、CLI 本地 DP 缺项/重复/非本地映射、选中 DP 的 `dp.addr` 非法、成员端口无法 bind、direct `listen_host/coord_url` 无法提供可达入口、非法 dp_idx、端口交叉冲突、端口占用及网关登记端口不一致，均应启动失败或隔离该 DP，不产生错误监听或错误选路；Host/ZMQ 故障另按第 6 项检查资源回收。
+12. 自动配置故障：分别注入本地物理 rank 缺失、远端 DP0 首个物理 rank 缺失、CLI 本地 DP 缺项/重复/非本地映射、选中 DP 的 `dp.addr` 非法、成员端口无法 bind、direct 云 DP 缺少 `coord_port`、非法 dp_idx、端口交叉冲突、端口占用及网关登记端口不一致，均应启动失败或隔离该 DP，不产生错误监听或错误选路；Host/ZMQ 故障另按第 6 项检查资源回收。
 13. 零链接 DP ready：某云 DP 自己 EngineCore 启动后，在没有任何边连接、其他 DP 未 ready 时即可验证其 membership 可返回；网关第一次选中该 DP 后才出现它的边云 session 和 Host/ZMQ 链接，其余 DP 仍不建链。扫描模式另行验证仍需全部云 DP ready 后才发布全云 descriptor。
-14. 双网段 HTTP 分监听与 direct 回归：云 `listen_host` 与 `dp.addr` 使用不同 IP，静态/动态 direct 的 probe/activate 均访问 `coord_url > 具体 listen_host`，扫描/按需成员 HTTP 分别访问 DP0/选中 DP 的 `dp.addr`，ZMQ/Host UCX 仍访问同一 DP 的 `dp.addr`；再覆盖显式 `coord_url`、同 IP 合并监听、动态成员 wildcard `listen_host` 启动失败、direct-only wildcard 无 `coord_url` 启动失败，并验证 `source_ip` 只用于边侧本地源地址绑定。
+14. HTTP 分监听与 direct 回归：云 `listen_host` 与 `dp.addr` 使用不同 IP 时，成员 HTTP 访问 `dp.addr:coord_port`、probe/activate 监听在 `listen_host:coord_port`；`listen_host` 与 `dp.addr` 同 IP 时合并监听，静态/动态 direct 的 probe/activate 与扫描/按需成员 HTTP 都访问对应 DP（扫描为 DP0，按需为选中 DP）的 `dp.addr:coord_port`，ZMQ/Host UCX 仍访问同一 DP 的 `dp.addr`；再覆盖动态成员 wildcard `listen_host` 启动失败、direct-only wildcard 监听，并验证 `source_ip` 只用于边侧本地源地址绑定。
 15. 跨机 CLI coord 覆盖：两台机器分别管理全局 DP0/1 和 DP2/3，各自启动脚本只传本机全局 DP 的 `--lwd-coord-ports`；逐 DP 验证最终监听和 membership 使用显式值，另一台机器的同数值端口不冲突，网关按 `(cloud_name, dp_idx)` 核对并访问正确入口。再让其中一个网关登记值故意不一致，验证只隔离该 DP，不影响其他 DP。
 16. 单机与跨机多 DP：单机 DP2/TP4 按 5.3 示例启动，确认 DP0/DP1 分别持有 `[0,4)`、`[4,8)` 设备且 Worker 全部 ready；两个 EngineCore 都完成 assemble，业务 API 达到 Application startup complete 并实际监听，不能再以控制面 `dp_size=2` 或没有 Traceback 代替服务就绪。网关分别路由 DP0/DP1，逐 DP 验证独立 gateway/member 入口、PREPARE、Host/ZMQ 建链和真实推理。跨机按 5.3 的原生 internal/headless 示例完成同样验收：DP0 检查业务 API startup，DP1 检查 headless EngineCore ready 和自身协调 HTTP 入口，并验证两个不同 `listen_host` 返回相同共享版本。不得用单机多 DP 或单 DP 成功替代跨机验收。
 17. GPU 边与错误响应：在真实 CUDA/UCX 边执行首请求 build/wait、复用和 remove，确认不再出现未实现 RPC；分别关闭网关、注入网关上游 500、停止云进程，确认客户端收到明确错误响应及原始原因，而不是 HTTP 200 空内容和 `finish_reason=abort`。

@@ -46,7 +46,6 @@ def _payload(pairs: list[tuple[int, int]]) -> dict[str, Any]:
                         "ctrl_port": 5550,
                         "data_port": 7500 + cloud,
                         "coord_port": 8100 + cloud,
-                        "coord_url": (f"http://10.1.0.{cloud + 1}:{8100 + cloud}"),
                     }
                 ],
             }
@@ -81,7 +80,6 @@ def test_static_host_in_process_requires_coord_port_on_every_cloud_dp() -> None:
     # The edge DP must have matching count, but no edge ctrl_port or coord_port.
     raw["edges"][0]["dp"].append({"dp_idx": 1, "addr": "10.0.0.2"})
     raw["clouds"][0]["dp"][0].pop("coord_port")
-    raw["clouds"][0]["dp"][0].pop("coord_url")
     with pytest.raises(ValueError, match=r"requires coord_port on cloud 0 dp 0"):
         LwdTopology.from_dict(raw)
 
@@ -98,7 +96,6 @@ def test_scope_excludes_sidecar_host_and_device_comm() -> None:
     sidecar["deployment"]["data_plane_host"]["deployment"] = "sidecar"
     sidecar["clouds"][0].pop("coordination")
     sidecar["clouds"][0]["dp"][0].pop("coord_port")
-    sidecar["clouds"][0]["dp"][0].pop("coord_url")
     topology = LwdTopology.from_dict(sidecar)
     assert not topology.is_static_edge_share_plan
 
@@ -107,7 +104,6 @@ def test_scope_excludes_sidecar_host_and_device_comm() -> None:
     device["deployment"].pop("data_plane_host")
     device["clouds"][0].pop("coordination")
     device["clouds"][0]["dp"][0].pop("coord_port")
-    device["clouds"][0]["dp"][0].pop("coord_url")
     device["clouds"][0]["dp"][0]["ranks"] = [1]
     device["deployment"]["hccl_world_size"] = 2
     device["edges"][0]["dp"][0]["ranks"] = [0]

@@ -147,8 +147,8 @@ def test_existing_coordination_change_is_rejected() -> None:
 
 
 def test_adding_a_cloud_needs_no_existing_edge_edit() -> None:
-    """No R2 exemption on this schema: a new cloud's coordination URL
-    lives in the cloud's own DP block (``coord_url``/``coord_port``), so
+    """No R2 exemption on this schema: a new cloud's coordination port
+    lives in the cloud's own DP block (``coord_port``), so
     growing the plan never touches an existing edge — the strict
     byte-identical R2 is naturally satisfiable. (The old-branch
     ``control_url_map`` exemption targeted a field this schema retired;
@@ -271,7 +271,6 @@ def _shared_cloud_payload(edges: int) -> dict[str, Any]:
                         "ctrl_port": 5550,
                         "data_port": 5560,
                         "coord_port": 9133,
-                        "coord_url": "http://16.32.2.2:9133",
                     }
                 ],
             }

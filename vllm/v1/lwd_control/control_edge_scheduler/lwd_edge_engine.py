@@ -647,18 +647,17 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
 
     def _lwd_register_probe_cloud(self, connection: LwdDPConnection) -> None:
         """Elastic scale-out: teach the probe manager the adopted cloud
-        DP's coordination URL, so probe targeting — and the routing
+        DP's coordination endpoint, so probe targeting — and the routing
         preference probes produce — spreads over every adopted cloud
-        instead of staying pinned to the startup set. On this schema the
-        URL lives in the cloud's own instance block: an explicit
-        ``coord_url`` (DNS/NAT/gateway deployments) wins, else it is
-        derived from this DP's routable address and coordination port —
-        the same host the control-plane DEALER dials."""
-        cloud_dp = connection.cloud
-        if cloud_dp.coord_url is None and self.lwd_config.topology.on_demand_membership:
+        instead of staying pinned to the startup set. The endpoint is this
+        DP's routable address and ``coord_port`` — the same host the
+        control-plane DEALER dials."""
+        if self.lwd_config.topology.on_demand_membership:
+            # The gateway owns prefix probing for on-demand links.
             self._lwd_probe_manager.register_connection(connection.connection_id, "")
             return
-        if cloud_dp.coord_url is None:
+        cloud_dp = connection.cloud
+        if cloud_dp.coord_port is None:
             # An edge_share-scale cloud runs without a coordination block:
             # no probe targeting for it, by design.
             lwd_logger.error(
@@ -667,7 +666,7 @@ class LwdEdgeEngineCore(LwdBaseEngineCore):
                 connection.connection_id,
             )
             return
-        url = cloud_dp.coord_url
+        url = f"http://{cloud_dp.addr}:{cloud_dp.coord_port}"
         # First registration wins: a later replay of the same increment
         # confirms the rotation membership without rewriting the URL.
         self._lwd_probe_manager.register_connection(connection.connection_id, url)

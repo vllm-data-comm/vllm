@@ -23,7 +23,6 @@ def _instance(
                     {
                         "ctrl_port": ports[index],
                         "coord_port": 8100 + index,
-                        "coord_url": f"http://{address}:{8100 + index}",
                     }
                     if ports is not None
                     else {}
@@ -214,7 +213,6 @@ def host_cluster_payload(
                     "ctrl_port": 5558,
                     "data_port": 7000,
                     "coord_port": 8100 + identity,
-                    "coord_url": f"http://10.1.0.{identity + 1}:{8100 + identity}",
                 }
             ],
             "coordination": {"enabled": True, "listen_host": "0.0.0.0"},
@@ -272,7 +270,6 @@ def edge_share_attach_payload(
                     "ctrl_port": 5558,
                     "data_port": 7000 + identity,
                     "coord_port": 8100 + identity,
-                    "coord_url": f"http://10.1.0.{identity + 1}:{8100 + identity}",
                 }
             ],
             "coordination": {"enabled": True, "listen_host": "0.0.0.0"},
