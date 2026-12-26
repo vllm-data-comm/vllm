@@ -348,7 +348,12 @@ def test_admit_marks_usage_drain_only_after_request_notify() -> None:
     engine = _admission_engine(
         SimpleNamespace(lwd_admit_request=Mock(return_value=connection)), connection
     )
-    engine._lwd_notify_request = lambda _dp, _request: calls.append("notify")
+
+    def notify(_dp, _request):
+        calls.append("notify")
+        return True
+
+    engine._lwd_notify_request = notify
     engine._lwd_probe_manager.mark_admitted.side_effect = lambda _rid, _nonce: (
         calls.append("mark")
     )
@@ -366,7 +371,12 @@ def test_admit_notifies_without_obsolete_coord_clients() -> None:
         SimpleNamespace(lwd_admit_request=Mock(return_value=connection)), connection
     )
     notified = []
-    engine._lwd_notify_request = lambda dp_idx, req: notified.append((dp_idx, req))
+
+    def notify(dp_idx, req):
+        notified.append((dp_idx, req))
+        return True
+
+    engine._lwd_notify_request = notify
 
     engine._lwd_admit_and_notify(request, connection)
 
@@ -750,10 +760,14 @@ def _admission_engine(
     scheduler._lwd_instance_id = 0
     scheduler._lwd_edge_id_of = MethodType(LwdEdgeScheduler._lwd_edge_id_of, scheduler)
     engine.scheduler = scheduler
+    engine.lwd_config = SimpleNamespace(
+        topology=SimpleNamespace(on_demand_membership=False)
+    )
     engine._lwd_mixed = None
     engine._lwd_clouds = {connection: None}
     engine._lwd_runtime_connections = set()
     engine._lwd_serviceable_connections = set()
     engine._lwd_heartbeat = SimpleNamespace(silent_routes=lambda: frozenset())
+    engine._lwd_mm_token_bytes = None
     engine._lwd_probe_manager = Mock()
     return engine
