@@ -108,19 +108,12 @@ class LwdGatewayActivationManager:
             return self._tenant_key
         path = self._vllm_config.lwd_config.coordination.tenant_key_file
         if not path:
-            # Engine assembly already warned via _lwd_warn_tenant_key_setup;
+            # Engine assembly already warned via _lwd_check_tenant_key_setup;
             # fall back silently here.
             self._tenant_key = FALLBACK_TENANT_KEY
             return self._tenant_key
-        try:
-            with open(path, "rb") as key_file:
-                self._tenant_key = key_file.read()
-        except OSError as exc:
-            lwd_logger.warning(
-                "[LWD] tenant key file unavailable: %s; using fallback tenant key",
-                exc,
-            )
-            self._tenant_key = FALLBACK_TENANT_KEY
+        with open(path, "rb") as key_file:
+            self._tenant_key = key_file.read()
         return self._tenant_key
 
     def _client(self, url: str, block_size: int) -> LwdGatewayClient:
