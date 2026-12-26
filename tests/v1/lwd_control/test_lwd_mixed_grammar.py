@@ -1267,7 +1267,6 @@ def _mixed_routing_engine(tmp_path: Path, *, backend: str = "auto", gateway=Fals
     engine._lwd_runtime_connections = set()
     engine._lwd_serviceable_connections = set()
     engine._lwd_heartbeat = SimpleNamespace(silent_routes=lambda: frozenset())
-    engine._lwd_coord_clients = {}
     engine._lwd_probe_chains = {}
     engine._lwd_connection_epochs = {}
     engine._lwd_mm_token_bytes = None

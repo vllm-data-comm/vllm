@@ -109,7 +109,6 @@ def _engine(build: list[Any] | None = None, wait: list[Any] | None = None) -> An
         _lwd_serviceable_connections=set(),
         _lwd_cloud_params={},
         _lwd_mixed=None,
-        _lwd_coord_clients={},
         _lwd_connection_epochs={},
         _lwd_range_metadata={},
         _lwd_down_recovery=SimpleNamespace(forget=lambda connection: None),

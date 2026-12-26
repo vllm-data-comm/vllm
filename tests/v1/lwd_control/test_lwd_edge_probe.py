@@ -360,6 +360,21 @@ def test_admit_marks_usage_drain_only_after_request_notify() -> None:
     engine._lwd_probe_manager.mark_admitted.assert_called_once_with("r", 7)
 
 
+def test_admit_notifies_without_obsolete_coord_clients() -> None:
+    connection = LwdConnectionId(0, 0, 0)
+    request = SimpleNamespace(request_id="r", lwd_prefix_nonce=7)
+    engine = _admission_engine(
+        SimpleNamespace(lwd_admit_request=Mock(return_value=connection)), connection
+    )
+    notified = []
+    engine._lwd_notify_request = lambda dp_idx, req: notified.append((dp_idx, req))
+
+    engine._lwd_admit_and_notify(request, connection)
+
+    assert notified == [(connection, request)]
+    engine._lwd_probe_manager.mark_admitted.assert_called_once_with("r", 7)
+
+
 def test_admit_validation_failure_cancels_unadmitted_usage_drain() -> None:
     request = SimpleNamespace(request_id="r", lwd_prefix_nonce=7)
     connection = LwdConnectionId(0, 0, 0)
@@ -805,6 +820,5 @@ def _admission_engine(
     engine._lwd_runtime_connections = set()
     engine._lwd_serviceable_connections = set()
     engine._lwd_heartbeat = SimpleNamespace(silent_routes=lambda: frozenset())
-    engine._lwd_coord_clients = {}
     engine._lwd_probe_manager = Mock()
     return engine
