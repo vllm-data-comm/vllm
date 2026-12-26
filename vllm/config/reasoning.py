@@ -81,6 +81,74 @@ class ReasoningConfig:
             # The LWD cloud consumes edge-produced embeddings and deliberately
             # starts without a tokenizer.
             return
+        if model_config.tokenizer_mode == "mixed_bytes":
+            # A mixed deployment pins parser roles in its tokenizer config;
+            # the obfuscated domain cannot run the plaintext encode below, so
+            # consume the deployment-bound token IDs instead.
+            if self.reasoning_start_str or self.reasoning_end_str:
+                raise ValueError(
+                    "mixed deployments do not support custom reasoning "
+                    "start/end strings; drop --reasoning-start-str / "
+                    "--reasoning-end-str on the cloud side"
+                )
+            parser_name = self.reasoning_parser
+            family = (
+                parser_name[len("mixed_") :]
+                if parser_name.startswith("mixed_")
+                else parser_name
+            )
+            # Generic path: parser_terminal_bindings carries every bound
+            # family (qwen3, glm47, deepseek_v4/v41, kimi_k2, minimax_m3)
+            # with singleton/sequence token-ID terminals.
+            bindings = getattr(tokenizer, "parser_terminal_bindings", None) or {}
+            bound = bindings.get("configs", {}).get(family) if family else None
+            if bound is not None:
+                singleton_ids = bound.get("token_id_terminals") or {}
+                sequences = bound.get("token_id_terminal_sequences") or {}
+                start_ids = singleton_ids.get("THINK_START")
+                if start_ids is None:
+                    aliases = sequences.get("THINK_START") or []
+                    start_ids = aliases[0] if aliases else None
+                end_ids = singleton_ids.get("THINK_END")
+                if end_ids is None:
+                    aliases = sequences.get("THINK_END") or []
+                    end_ids = aliases[0] if aliases else None
+                if start_ids is None or end_ids is None:
+                    raise ValueError(
+                        f"{parser_name!r} binding lacks THINK_START/THINK_END "
+                        "token IDs"
+                    )
+            else:
+                # Qwen3-only fallback: the deployment was built with the
+                # standalone qwen3_reasoning_ids knob.
+                reasoning_ids = (
+                    getattr(tokenizer, "qwen3_reasoning_token_ids", None) or None
+                )
+                if reasoning_ids is None:
+                    raise ValueError(
+                        "--reasoning-parser requires a mixed deployment built "
+                        "with parser bindings (rebuild via "
+                        "build_tokenizer_deployment with "
+                        "parser_terminal_bindings, or qwen3_reasoning_ids for "
+                        "Qwen3), or remove --reasoning-parser on the cloud side"
+                    )
+                if family not in ("", "qwen3"):
+                    raise ValueError(
+                        "the mixed deployment binds Qwen3 reasoning roles; "
+                        f"--reasoning-parser {parser_name!r} is unsupported "
+                        "with it"
+                    )
+                start_ids = reasoning_ids["think_start"]
+                end_ids = reasoning_ids["think_end"]
+            if isinstance(start_ids, int):
+                start_ids = [start_ids]
+            if isinstance(end_ids, int):
+                end_ids = [end_ids]
+            self._reasoning_start_token_ids = start_ids
+            self._reasoning_end_token_ids = end_ids
+            self._natural_reasoning_end_token_ids = end_ids
+            self._enabled = True
+            return
         reasoning_start_str = self.reasoning_start_str
         reasoning_end_str = self.reasoning_end_str
         natural_reasoning_end_str = ""
