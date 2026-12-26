@@ -42,6 +42,17 @@ if TYPE_CHECKING:
     from vllm.v1.core.sched.output import SchedulerOutput
 
 
+# A decode-step DOWN receive must land within this window or the edge
+# declares the cloud dead and fails the batch. Aligned with the liveness
+# contract (cloud heartbeats every ``LWD_HELLO_INTERVAL_S``, the edge flags a
+# connection silent after ``LWD_HELLO_SILENT_S`` = 10s): a cloud that dies
+# while the edge has an in-flight DOWN recv never completes it, and without
+# this deadline ``execute_lwd_unembed`` — and the engine waiting behind it on
+# the worker RPC — hangs forever. Generous for a healthy decode step (ms), so
+# a slow-but-alive cloud (still heartbeating) is not falsely killed.
+_LWD_DOWN_RECV_TIMEOUT_S = 15.0
+
+
 class LwdEdgeWorkerProtocol(Protocol):
     comm_service: LwdDataPlane
 
@@ -516,7 +527,12 @@ class LwdEdgeExecutionMixin:
         _t_post = time.monotonic()
         # Complete the receive before consuming a potentially reused buffer.
         try:
-            result = recv_future.wait()
+            # Host comm (UCX) has per-link liveness, so a dead cloud can be
+            # timed out and contained; device comm (HCCL) keeps its original
+            # no-deadline semantics (a hung collective is HCCL's to report).
+            result = recv_future.wait(
+                timeout=_LWD_DOWN_RECV_TIMEOUT_S if self._lwd_host_comm else None
+            )
             tensor = result.tensor
             if tensor is None:
                 raise RuntimeError("[LWD] DOWN receive completed without a tensor")
